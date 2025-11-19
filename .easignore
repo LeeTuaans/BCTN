@@ -1,0 +1,74 @@
+# ============================================================================
+# LOẠI TRỪ NODE_MODULES HOÀN TOÀN - EAS sẽ tự cài đặt
+# ============================================================================
+node_modules/
+node_modules/**
+
+# Expo
+.expo/
+.expo-shared/
+web-build/
+
+# Build folders
+android/
+ios/
+dist/
+build/
+.gradle/
+
+# Cache & logs
+.cache/
+*.log
+*.cache
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.eslintcache
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*.code-workspace
+.history/
+
+# OS files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Test & coverage
+__tests__/
+coverage/
+.nyc_output/
+jest/
+
+# Documentation
+docs/
+*.md
+README.md
+CHANGELOG.md
+
+# Source maps & debug
+*.map
+*.orig
+*.rej
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.temp
+
+# Lock files (EAS sẽ dùng để install)
+# Giữ lại package-lock.json hoặc yarn.lock
+
+# Environment (giữ .env nếu cần)
+# .env

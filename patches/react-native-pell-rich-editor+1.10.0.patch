@@ -1,0 +1,13 @@
+diff --git a/node_modules/react-native-pell-rich-editor/src/RichEditor.js b/node_modules/react-native-pell-rich-editor/src/RichEditor.js
+index f194ac3..5677380 100644
+--- a/node_modules/react-native-pell-rich-editor/src/RichEditor.js
++++ b/node_modules/react-native-pell-rich-editor/src/RichEditor.js
+@@ -1,7 +1,7 @@
+ import React, { Component } from 'react';
++import { Keyboard, Linking, Platform, StyleSheet, TextInput, View } from 'react-native';
+ import { WebView } from 'react-native-webview';
+ import { actions, messages } from './const';
+-import { Keyboard, Platform, StyleSheet, TextInput, View, Linking } from 'react-native';
+ import { createHTML } from './editor';
+ 
+ const PlatformIOS = Platform.OS === 'ios';
