@@ -284,53 +284,35 @@ export async function createUser(userData) {
 }
 
 /**
- * Delete user (Soft delete - just ban permanently)
- * 
- * NOTE: Hard delete requires Admin API with service_role key.
- * This function does a soft delete by banning the user permanently.
- * 
- * To implement hard delete:
- * 1. Create a backend API endpoint with service_role key
- * 2. Call supabase.auth.admin.deleteUser() from backend
- * 3. Frontend calls your backend API
+ * Delete user (Hard delete - xóa toàn bộ dữ liệu)
+ * Xóa user và tất cả dữ liệu liên quan từ database
  */
 export async function deleteUser(userId) {
   try {
-    // Lấy moderator ID
+    // Get moderator info for logging
     const { data: { user: moderator } } = await supabase.auth.getUser()
     const moderatorId = moderator?.id || null
-    
-    // Soft delete: Ban user permanently and mark as deleted
-    const { data, error } = await supabase
-      .from('users')
-      .update({
-        is_banned: true,
-        banned_at: new Date().toISOString(),
-        banned_by: moderatorId, // Lưu ID người xóa
-        ban_reason: 'Account deleted by admin',
-        ban_expires_at: null, // Permanent ban
-        deleted_at: new Date().toISOString() // Add this column if needed
-      })
-      .eq('id', userId)
-      .select()
-      .single()
 
-    if (error) {
-      console.error('Delete user error details:', {
-        message: error.message,
-        details: error.details,
-        hint: error.hint,
-        code: error.code
-      });
-      throw error;
-    }
-
+    // Log activity before deletion
     await logActivity('delete_user', 'user', userId, {
-      type: 'soft_delete',
-      note: 'User soft deleted (permanently banned)'
+      type: 'hard_delete',
+      note: 'User permanently deleted by admin',
+      deleted_by: moderatorId
     })
 
-    return { success: true, data }
+    // Hard delete: Remove user from database
+    // Database CASCADE will handle deletion of related data
+    const { error } = await supabase
+      .from('users')
+      .delete()
+      .eq('id', userId)
+
+    if (error) {
+      console.error('Delete user error:', error)
+      throw error
+    }
+
+    return { success: true, message: 'User deleted successfully' }
   } catch (error) {
     console.error('Delete user error:', error)
     return { success: false, error: error.message }
