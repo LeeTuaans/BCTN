@@ -37,3 +37,9 @@ yarn-error.*
 *.tsbuildinfo
 
 app-example
+
+.vercel
+
+# Environment files
+.env
+admin-web/.env.local
