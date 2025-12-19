@@ -1,5 +1,6 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useVideoPlayer, VideoView } from "expo-video";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
@@ -12,17 +13,20 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Icon from "../../assets/icons/index.jsx";
-import Avatar from "../../components/Avatar.jsx";
-import CommentItem from "../../components/CommentItem.jsx";
+import Icon from "../../assets/icons";
+import Avatar from "../../components/Avatar";
+import CommentItem from "../../components/CommentItem";
 import Loading from "../../components/Loading";
-import MentionInput from "../../components/MentionInput.jsx";
+import MentionInput from "../../components/MentionInput";
 import PostCard, { frommatTime } from "../../components/PostCard";
 import { theme } from "../../constants/theme";
 import { useAuth } from "../../contexts/AuthContext";
-import { usePosts } from "../../contexts/PostsContext.js";
+import { usePosts } from "../../contexts/PostsContext";
+import { useRealtime } from "../../contexts/RealtimeContext";
+import { useReport } from "../../contexts/ReportContext";
 import { hp, wp } from "../../helpers/common";
-import { supabase } from "../../lib/supabase.js";
+import { extractPlainText } from "../../helpers/text";
+import { getSupabaseFileUrl } from "../../services/imageService";
 import { extractMentionedUserIds } from "../../services/mentionService.js";
 import { createMentionNotifications, createNotification } from "../../services/notificationService.js";
 import {
@@ -36,10 +40,14 @@ import {
 } from "../../services/postService";
 import { getUserData } from "../../services/userService.js";
 
+const ZWSP = "\u200b";
+
 const PostDetails = () => {
   const { postId } = useLocalSearchParams();
   const { user } = useAuth();
-  const { posts, setPosts } = usePosts();
+  const { posts, setPosts, markPostAsDeleted } = usePosts();
+  const { setupChannel, cleanupChannel } = useRealtime();
+  const { openReport } = useReport();
   const router = useRouter();
   const [startLoading, setStartLoading] = useState(true);
   const [post, setPost] = useState(null);
@@ -53,15 +61,37 @@ const PostDetails = () => {
   const [commentText, setCommentText] = useState("");
   const [replyingTo, setReplyingTo] = useState(null); // {id, username, parentCommentId, isReply}
 
-  const loadPost = async () => {
-    const res = await fetchPosDetails(postId);
-    if (res.success) {
-      setPost(res.data);
-      // Sync với context
-      syncPostToContext(res.data);
-    }
+  // Video players for main and shared posts (only in detail to avoid OOM in feed)
+  const mainVideoUri = post?.file && post?.file.includes("postVideos")
+    ? getSupabaseFileUrl(post.file)
+    : null;
+  const sharedVideoUri = post?.sharedPost?.file && post?.sharedPost?.file.includes("postVideos")
+    ? getSupabaseFileUrl(post.sharedPost.file)
+    : null;
+
+  const mainVideoPlayer = useVideoPlayer(mainVideoUri, (player) => {
+    if (player) player.loop = true;
+  });
+  const sharedVideoPlayer = useVideoPlayer(sharedVideoUri, (player) => {
+    if (player) player.loop = true;
+  });
+  
+  const handleReportPost = () => {
+    if (!post?.id) return;
+    setShowMenu(false);
+    const preview = extractPlainText(post?.body || "");
+    openReport({
+      contentType: "post",
+      contentId: post.id,
+      targetLabel: "bài viết",
+      metadata: {
+        subtitle: post?.user?.name ? `Đăng bởi ${post.user.name}` : undefined,
+        preview: preview?.slice(0, 160),
+      },
+    });
   };
 
+  // Sync post to context - stable function không cần useCallback
   const syncPostToContext = (updatedPost) => {
     setPosts((prevPosts) =>
       prevPosts.map((p) => {
@@ -71,7 +101,7 @@ const PostDetails = () => {
             ...p,
             body: updatedPost.body ?? p.body,
             file: updatedPost.file ?? p.file,
-            postLikes: updatedPost.postLikes ?? p.postLikes,
+            postLikes: updatedPost.postLikes !== undefined ? updatedPost.postLikes : p.postLikes,
             comments: updatedPost.comments
               ? [{ count: updatedPost.comments.length }]
               : p.comments,
@@ -89,7 +119,7 @@ const PostDetails = () => {
               ...p.sharedPost,
               body: updatedPost.body ?? p.sharedPost.body,
               file: updatedPost.file ?? p.sharedPost.file,
-              postLikes: updatedPost.postLikes ?? p.sharedPost.postLikes,
+              postLikes: updatedPost.postLikes !== undefined ? updatedPost.postLikes : p.sharedPost.postLikes,
               comments: updatedPost.comments
                 ? [{ count: updatedPost.comments.length }]
                 : p.sharedPost.comments,
@@ -108,8 +138,9 @@ const PostDetails = () => {
               ...(p.sharedPost || {}),
               body: updatedPost.body ?? p.sharedPost?.body,
               file: updatedPost.file ?? p.sharedPost?.file,
-              postLikes:
-                updatedPost.postLikes ?? (p.sharedPost?.postLikes || []),
+              postLikes: updatedPost.postLikes !== undefined
+                ? updatedPost.postLikes
+                : (p.sharedPost?.postLikes || []),
               comments: updatedPost.comments
                 ? [{ count: updatedPost.comments.length }]
                 : p.sharedPost?.comments || [],
@@ -124,61 +155,152 @@ const PostDetails = () => {
   };
 
   useEffect(() => {
-    loadPost();
+  if (!post) return;
+  syncPostToContext(post);
+}, [post]);
+
+  const loadPost = useCallback(async () => {
+    const res = await fetchPosDetails(postId);
+    if (res.success) {
+      setPost(res.data);
+      // Sync với context
+      // syncPostToContext(res.data);
+    }
   }, [postId]);
 
-  const handleNewComment = async (payload) => {
-    console.log("got new comment: ", payload.new);
+  useEffect(() => {
+    loadPost();
+  }, [loadPost]);
+
+  const handleNewComment = useCallback(async (payload) => {
+    console.log("[PostDetail] Comment event:", payload.eventType, payload.new?.id);
     if (payload.new) {
       let newComment = { ...payload.new };
       let res = await getUserData(newComment.userId);
       newComment.user = res.success ? res.data : {};
       setPost((prevPost) => {
+        if (!prevPost) return prevPost;
+
+        const merged = [newComment, ...(prevPost.comments || [])];
+        const uniqueComments = merged.filter(
+          (c, idx, arr) => idx === arr.findIndex((x) => x.id === c.id)
+        );
+
         const updatedPost = {
           ...prevPost,
-          comments: [newComment, ...prevPost.comments],
+          comments: uniqueComments,
         };
-        syncPostToContext(updatedPost);
+
+        // syncPostToContext(updatedPost);
         return updatedPost;
       });
     }
-  };
+  }, []);
+
+  const handleCommentReply = useCallback(async () => {
+    console.log("[PostDetail] Reply added, refreshing post");
+    await loadPost();
+  }, [loadPost]);
 
   useEffect(() => {
-    let commentChannel = supabase
-      .channel("comments")
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "comments",
-          filter: `postId=eq.${postId}`,
-        },
-        handleNewComment
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "commentReplies",
-        },
-        () => {
-          // Refresh when a reply is added
-          loadPost();
-        }
-      )
-      .subscribe((status) => {
-        console.log("Realtime subscription status:", status);
-      });
+    if (!postId) return;
+
+    console.log("[PostDetail] Setting up realtime channels for post:", postId);
+
+    // 1. Setup postLikes channel - Realtime likes
+    const handlePostLike = async () => {
+      console.log("[PostDetail] Like event, refreshing post");
+      await loadPost();
+    };
+
+    setupChannel({
+      name: `postLikes_${postId}`,
+      table: "postLikes",
+      event: "*",
+      filter: `postId=eq.${postId}`,
+      onChange: handlePostLike,
+      onInsert: handlePostLike,
+      onDelete: handlePostLike,
+    });
+
+    // 1.1 commentLikes - Realtime likes cho COMMENT
+    const handleCommentLikeRealtime = async (payload) => {
+      console.log(
+        "[PostDetail] commentLikes event:",
+        payload.eventType,
+        payload.new?.id || payload.old?.id
+      );
+      //reload lại post
+      await loadPost();
+      };
+      setupChannel({
+      name: `commentLikes_${postId}`,
+      table: "commentLikes",
+      event: "*",
+      
+      onChange: handleCommentLikeRealtime,
+      onInsert: handleCommentLikeRealtime,
+      onDelete: handleCommentLikeRealtime,
+    });
+
+    // 1.2 commentReplyLikes - Realtime likes cho REPLY
+    const handleCommentReplyLikeRealtime = async (payload) => {
+      console.log(
+        "[PostDetail] commentReplyLikes event:",
+        payload.eventType,
+        payload.new?.id || payload.old?.id
+      );
+      await loadPost();
+    };
+
+    setupChannel({
+      name: `commentReplyLikes_${postId}`,
+      table: "commentReplyLikes",
+      event: "*",
+      onChange: handleCommentReplyLikeRealtime,
+      onInsert: handleCommentReplyLikeRealtime,
+      onDelete: handleCommentReplyLikeRealtime,
+    });
+
+    //  2. Setup comments channel - Realtime comments
+    setupChannel({
+      name: `comments_${postId}`,
+      table: "comments",
+      event: "*",
+      filter: `postId=eq.${postId}`,
+      onChange: handleNewComment,
+      onInsert: handleNewComment,
+      onDelete: async () => {
+        console.log("[PostDetail] Comment deleted, refreshing");
+        await loadPost();
+      },
+    });
+
+    // 3. Setup commentReplies channel - Realtime replies
+    setupChannel({
+      name: `commentReplies_${postId}`,
+      table: "commentReplies",
+      event: "*",
+      onChange: handleCommentReply,
+      onInsert: handleCommentReply,
+      onDelete: async () => {
+        console.log("[PostDetail] Reply deleted, refreshing");
+        await loadPost();
+      },
+    });
 
     getPostDetails();
 
     return () => {
-      supabase.removeChannel(commentChannel);
+      console.log("[PostDetail] Cleaning up realtime channels");
+      cleanupChannel(`postLikes_${postId}`);
+      cleanupChannel(`comments_${postId}`);
+      cleanupChannel(`commentReplies_${postId}`);
+      cleanupChannel(`commentLikes_${postId}`);
+      cleanupChannel(`commentReplyLikes_${postId}`);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [postId, setupChannel, cleanupChannel]);
 
   const getPostDetails = async () => {
     // fech post details here
@@ -317,7 +439,7 @@ const PostDetails = () => {
     });
     
     // Auto-tag username
-    setCommentText(`@${comment.user.name} `);
+    setCommentText(`@${comment.user.name}${ZWSP} `);
     
     // Focus input (optional, keyboard will show)
     // inputRef.current?.focus();
@@ -338,7 +460,7 @@ const PostDetails = () => {
         updatePost.comments = updatePost.comments.filter(
           (c) => c.id != comment.id
         );
-        syncPostToContext(updatePost);
+        // syncPostToContext(updatePost);
         return updatePost;
       });
     } else {
@@ -356,11 +478,21 @@ const PostDetails = () => {
         text: "Xóa",
         style: "destructive",
         onPress: async () => {
-          setPosts((prevPosts) => prevPosts.filter((p) => p.id !== post.id));
+          const postIdToDelete = post.id;
+          
+          // Mark as deleted in context (for cross-screen sync)
+          if (markPostAsDeleted) {
+            markPostAsDeleted(postIdToDelete);
+          } else {
+            // Fallback: just update local posts array
+            setPosts((prevPosts) => prevPosts.filter((p) => p.id !== postIdToDelete));
+          }
+          
+          // Navigate back
           router.back();
 
           // Delete from server
-          let res = await removePost(post.id);
+          let res = await removePost(postIdToDelete);
           if (!res.success) {
             Alert.alert("Post", res.msg);
           }
@@ -387,8 +519,10 @@ const PostDetails = () => {
 
     const liked = post.postLikes?.some((like) => like.userId === user.id);
 
+    console.log(`[PostDetail] onLike called for post ${post.id}, currently liked: ${liked}`);
+
     // Save original state for rollback
-    const originalPost = { ...post };
+    const originalPost = { ...post, postLikes: [...(post.postLikes || [])] };
 
     // Calculate new postLikes
     let newPostLikes;
@@ -401,6 +535,8 @@ const PostDetails = () => {
       ];
     }
 
+    console.log(`[PostDetail] Optimistic update: ${post.postLikes?.length || 0} -> ${newPostLikes.length}`);
+
     // Optimistic update - update local state
     const optimisticPost = {
       ...post,
@@ -409,7 +545,7 @@ const PostDetails = () => {
     setPost(optimisticPost);
 
     // Sync với context SAU KHI update local state
-    syncPostToContext(optimisticPost);
+    // syncPostToContext(optimisticPost);
 
     // API call
     let res;
@@ -421,9 +557,12 @@ const PostDetails = () => {
 
     if (!res.success) {
       // Rollback nếu lỗi - restore original state
+      console.log(`[PostDetail] Like failed, rolling back`);
       setPost(originalPost);
-      syncPostToContext(originalPost);
+      // syncPostToContext(originalPost);
       Alert.alert("Like", res.msg);
+    } else {
+      console.log(`[PostDetail] Like successful`);
     }
   };
 
@@ -479,50 +618,65 @@ const PostDetails = () => {
             >
               <Text style={styles.headerName}>{post?.user?.name}</Text>
             </TouchableOpacity>
-            <Text style={styles.headerTime}>{createdAt}</Text>
+            <View style={styles.headerMetaRow}>
+              <Text style={styles.headerTime}>{createdAt}</Text>
+              <Icon 
+                name={post?.visibility === 'friends' ? 'users' : post?.visibility === 'private' ? 'lock' : 'globe'} 
+                size={12} 
+                color={theme.colors.textLight}
+                strokeWidth={2}
+              />
+            </View>
           </View>
         </View>
 
-        {/* menu button (only for own posts) */}
-        {isMyPost && (
-          <View>
-            <TouchableOpacity
-              onPress={() => setShowMenu(!showMenu)}
-              style={styles.menuButton}
-            >
-              <Icon
-                name="threeDotsHorizontal"
-                size={hp(2.5)}
-                strokeWidth={3}
-                color={theme.colors.text}
-              />
-            </TouchableOpacity>
+        <View>
+          <TouchableOpacity
+            onPress={() => setShowMenu(!showMenu)}
+            style={styles.menuButton}
+          >
+            <Icon
+              name="threeDotsHorizontal"
+              size={hp(2.5)}
+              strokeWidth={3}
+              color={theme.colors.text}
+            />
+          </TouchableOpacity>
 
-            {/* Dropdown menu */}
-            {showMenu && (
-              <View style={styles.menuDropdown}>
-                <TouchableOpacity style={styles.menuItem} onPress={onEditPost}>
-                  <Icon name="edit" size={hp(2.2)} color={theme.colors.text} />
-                  <Text style={styles.menuText}>Chỉnh sửa</Text>
-                </TouchableOpacity>
-
+          {showMenu && (
+            <View style={styles.menuDropdown}>
+              {isMyPost ? (
+                <>
+                  <TouchableOpacity style={styles.menuItem} onPress={onEditPost}>
+                    <Icon name="edit" size={hp(2.2)} color={theme.colors.text} />
+                    <Text style={styles.menuText}>Chỉnh sửa</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.menuItem, styles.menuItemDelete]}
+                    onPress={onDeletePost}
+                  >
+                    <Icon
+                      name="delete"
+                      size={hp(2.2)}
+                      color={theme.colors.rose}
+                    />
+                    <Text style={[styles.menuText, styles.menuTextDelete]}>
+                      Xóa
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
                 <TouchableOpacity
-                  style={[styles.menuItem, styles.menuItemDelete]}
-                  onPress={onDeletePost}
+                  style={styles.menuItem}
+                  onPress={handleReportPost}
                 >
-                  <Icon
-                    name="delete"
-                    size={hp(2.2)}
-                    color={theme.colors.rose}
-                  />
-                  <Text style={[styles.menuText, styles.menuTextDelete]}>
-                    Xóa
-                  </Text>
+                  <Icon name="flag" size={hp(2.2)} color={theme.colors.text} />
+                  <Text style={styles.menuText}>Báo cáo bài viết</Text>
                 </TouchableOpacity>
-              </View>
-            )}
-          </View>
-        )}
+              )}
+            </View>
+          )}
+        </View>
       </View>
     );
   };
@@ -580,6 +734,26 @@ const PostDetails = () => {
             onLikeProp={onLike}
             currentScreen="postDetails"
             minimal={true}
+            videoNode={mainVideoUri ? (
+              <View style={styles.videoWrapper}>
+                <VideoView
+                  style={styles.videoPlayer}
+                  player={mainVideoPlayer}
+                  useNativeControls
+                  resizeMode="contain"
+                />
+              </View>
+            ) : null}
+            sharedVideoNode={sharedVideoUri ? (
+              <View style={styles.videoWrapper}>
+                <VideoView
+                  style={styles.videoPlayer}
+                  player={sharedVideoPlayer}
+                  useNativeControls
+                  resizeMode="contain"
+                />
+              </View>
+            ) : null}
           />
 
           {/* comments list */}
@@ -622,7 +796,7 @@ const PostDetails = () => {
           <MentionInput
             value={commentText}
             onChangeText={setCommentText}
-            placeholder={replyingTo ? "Viết phản hồi..." : "Type comment..."}
+            placeholder={replyingTo ? "Viết phản hồi..." : "Viết bình luận..."}
             userId={user?.id}
             style={{
               flex: 1,
@@ -631,6 +805,7 @@ const PostDetails = () => {
               height: hp(6.2),
               borderRadius: theme.radius.xl,
             }}
+            initialMention={replyingTo ? `@${replyingTo.username}${ZWSP} ` : ""}
           />
           {loading ? (
             <View style={styles.loadingComment}>
@@ -685,8 +860,23 @@ const styles = StyleSheet.create({
     fontSize: hp(1.3),
     color: theme.colors.textLight,
   },
+  headerMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   menuButton: {
     padding: 5,
+  },
+  videoWrapper: {
+    marginTop: 12,
+    borderRadius: theme.radius.xl,
+    overflow: "hidden",
+    backgroundColor: "#0f172a",
+  },
+  videoPlayer: {
+    width: "100%",
+    height: hp(32),
   },
   menuDropdown: {
     position: "absolute",

@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase'
+import { deleteStorageFile } from './storageService'
 import { banUser } from './userService'
 import { issueWarning as issueWarningService } from './warningService'
 
@@ -645,14 +646,14 @@ async function fetchContentRecord(contentType, contentId) {
   try {
     switch (contentType) {
       case 'post':
-        return await fetchRecordWithUser('posts', 'userId', contentId)
+        return await fetchRecordWithUser('posts', 'userId', contentId, ['file'])
       case 'comment': {
         const comment = await fetchRecordWithUser('comments', 'userId', contentId)
         if (comment) return comment
         return await fetchRecordWithUser('commentReplies', 'userId', contentId)
       }
       case 'question':
-        return await fetchRecordWithUser('forum_questions', 'user_id', contentId)
+        return await fetchRecordWithUser('forum_questions', 'user_id', contentId, ['file'])
       case 'answer':
         return await fetchRecordWithUser('forum_answers', 'user_id', contentId)
       case 'answer_comment':
@@ -666,10 +667,11 @@ async function fetchContentRecord(contentType, contentId) {
   }
 }
 
-async function fetchRecordWithUser(tableName, userField, contentId) {
+async function fetchRecordWithUser(tableName, userField, contentId, extraColumns = []) {
+  const columns = ['id', userField, ...extraColumns].join(', ')
   const { data, error } = await supabase
     .from(tableName)
-    .select(`id, ${userField}`)
+    .select(columns)
     .eq('id', contentId)
     .maybeSingle()
 
@@ -680,6 +682,7 @@ async function fetchRecordWithUser(tableName, userField, contentId) {
     tableName,
     contentId,
     authorId: data[userField],
+    file: data.file || null,
   }
 }
 
@@ -691,6 +694,15 @@ async function deleteContentRecord(contentInfo, originalReport = null) {
 
     // Auto-resolve cascade reports before deleting
     await autoresolveCascadeReports(contentInfo, originalReport)
+
+    // Delete attached file in storage if exists
+    if (contentInfo.file) {
+      try {
+        await deleteStorageFile(contentInfo.file)
+      } catch (fileErr) {
+        console.error('deleteContentRecord storage warning:', fileErr)
+      }
+    }
 
     const { error } = await supabase
       .from(contentInfo.tableName)

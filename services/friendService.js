@@ -96,10 +96,12 @@ export const sendFriendRequest = async (senderId, receiverId) => {
       return { success: false, msg: result.error.message };
     }
     await createNotification({
-      senderId: userId1,
-      receiverId: userId2,
+      // senderId: userId1,
+      // receiverId: userId2,
+      senderId: senderId,          
+      receiverId: receiverId,
       title: "sent you a friend request",
-      data: JSON.stringify({ userId: userId1 }),
+      data: JSON.stringify({ userId: senderId }),
     });
 
     return { success: true, data: result.data, msg: 'Đã gửi lời mời kết bạn' };
@@ -150,27 +152,37 @@ export const rejectFriendRequest = async (friendshipId, userId) => {
       return { success: false, msg: 'Missing parameters' };
     }
 
-    // const {data, error} = await supabase
-    //   .from('friendships')
-    //   .update({
-    //     status: 'rejected',
-    //     rejectedAt: new Date().toISOString(),
-    //     updated_at: new Date().toISOString()
-    //   })
-    //   .eq('id', friendshipId)
-    //   .select()
-    //   .single();
-    console.log('🗑️ Deleting friendship:', friendshipId);
+    const { data: friendship, error: fetchError } = await supabase
+      .from('friendships')
+      .select('requesterId')
+      .eq('id', friendshipId)
+      .single();
+
+    if (fetchError) {
+      console.log('Fetch friendship error:', fetchError);
+      return { success: false, msg: fetchError.message };
+    }
+
+    console.log(' Deleting friendship:', friendshipId);
     const { error } = await supabase
       .from('friendships')
-      .delete()  // ← PHẢI LÀ DELETE
+      .delete() 
       .eq('id', friendshipId);
 
     if(error){
       console.log('rejectFriendRequest error:', error);
       return {success: false, msg: error.message};
     }
-    console.log('✅ Friendship deleted successfully');
+
+    // XÓA NOTIFICATION liên quan
+    await supabase
+      .from('notifications')
+      .delete()
+      .eq('senderId', friendship.requesterId)
+      .eq('receiverId', userId)
+      .eq('title', 'sent you a friend request');
+
+    console.log('Friendship deleted successfully');
     return {success: true, msg: 'Đã từ chối lời mời kết bạn'};
     
   } catch (error) {
@@ -201,6 +213,23 @@ export const unfriend = async (userId1, userId2) => {
         return {success: false, msg: error.message};
       }
 
+      const { error: deleteNotifError1 } = await supabase
+      .from('notifications')
+      .delete()
+      .eq('senderId', userId1)
+      .eq('receiverId', userId2)
+      .eq('title', 'sent you a friend request');
+
+    const { error: deleteNotifError2 } = await supabase
+      .from('notifications')
+      .delete()
+      .eq('senderId', userId2)
+      .eq('receiverId', userId1)
+      .eq('title', 'sent you a friend request');
+
+    if (deleteNotifError1) console.log('Delete notif error 1:', deleteNotifError1);
+    if (deleteNotifError2) console.log('Delete notif error 2:', deleteNotifError2);
+
       return {success: true, msg: 'Đã hủy kết bạn'}
 
   } catch (error) {
@@ -227,8 +256,8 @@ export const getFriendsList = async (userId, limit = 50) =>{
         userId1,
         userId2,
         created_at,
-        user1: users!friendships_userid1_fkey(id,name,image,bio,department),
-        user2: users!friendships_userid2_fkey(id,name,image,bio,department)
+        user1: users!friendships_userid1_fkey(id,name,image,bio),
+        user2: users!friendships_userid2_fkey(id,name,image,bio)
         `)
       .or(`userId1.eq.${userId}, userId2.eq.${userId}`)
       .eq('status', 'accepted')
@@ -273,7 +302,7 @@ export const getPendingRequests = async (userId) => {
         userId2,
         requesterId,
         created_at,
-        requester: users!friendships_requesterid_fkey(id, name, image, bio, department)
+        requester: users!friendships_requesterid_fkey(id, name, image, bio)
         `)
       .or(`userId1.eq.${userId}, userId2.eq.${userId}`)
       .eq('status', 'pending')
@@ -315,8 +344,8 @@ export const getSentRequests = async (userId) => {
         userId1,
         userId2,
         created_at,
-        user1: users!friendships_userid1_fkey(id,name,image,bio,department),
-        user2: users!friendships_userid2_fkey(id,name,image,bio,department)
+        user1: users!friendships_userid1_fkey(id,name,image,bio),
+        user2: users!friendships_userid2_fkey(id,name,image,bio)
         `)
       .eq('requesterId', userId)
       .eq('status', 'pending')
@@ -459,6 +488,17 @@ export const cancelFriendRequest = async (friendshipId, userId) => {
       return {success: false, msg: 'Missing parameters'};
     }
 
+    const { data: friendship, error: fetchError } = await supabase
+      .from('friendships')
+      .select('userId1, userId2, requesterId')
+      .eq('id', friendshipId)
+      .single();
+
+    if (fetchError) {
+      console.log('Fetch friendship error:', fetchError);
+      return { success: false, msg: fetchError.message };
+    }
+
     const {error} = await supabase
       .from('friendships')
       .delete()
@@ -470,6 +510,17 @@ export const cancelFriendRequest = async (friendshipId, userId) => {
       console.log('cancelFriendRequest error:', error);
       return {success: false, msg: error.message};
     }
+
+    //  XÓA NOTIFICATION liên quan
+    const receiverId = friendship.userId1 === userId ? friendship.userId2 : friendship.userId1;
+    
+    await supabase
+      .from('notifications')
+      .delete()
+      .eq('senderId', userId)
+      .eq('receiverId', receiverId)
+      .eq('title', 'sent you a friend request');
+
     return {success: true, msg: 'Đã hủy lời mời kết bạn'};
 
   } catch (error) {
@@ -506,5 +557,236 @@ export const getFriendIds = async (userId) => {
   } catch (error) {
     console.log('getFriendIds error: ', error);
     return {success: false, msg: error.message, data: []};
+  }
+};
+
+// ============================================================================
+// LẤY DANH SÁCH BẠN BÈ VỚI SEARCH (FOR FRIENDLIST SCREEN)
+// ============================================================================
+export const getFriendsListWithSearch = async (userId, searchQuery = '', limit = 20, offset = 0) => {
+  try {
+    if(!userId){
+      return {success: false, msg: 'Missing user ID'};
+    }
+
+    // Query friendships
+    let query = supabase
+      .from('friendships')
+      .select(`
+        id,
+        userId1,
+        userId2,
+        created_at,
+        user1: users!friendships_userid1_fkey(id,name,image,bio),
+        user2: users!friendships_userid2_fkey(id,name,image,bio)
+      `)
+      .or(`userId1.eq.${userId}, userId2.eq.${userId}`)
+      .eq('status', 'accepted')
+      .order('created_at', {ascending: false})
+      .range(offset, offset + limit - 1);
+
+    const {data, error} = await query;
+
+    if(error){
+      console.log('getFriendsListWithSearch error:', error);
+      return {success: false, msg: error.message};
+    }
+
+    // Transform data
+    let friends = data.map(friendship => {
+      const friend = friendship.userId1 === userId ? friendship.user2 : friendship.user1;
+      return {
+        friendshipId: friendship.id,
+        ...friend,
+        friendSince: friendship.created_at
+      };
+    });
+
+    // Client-side search filter
+    if(searchQuery && searchQuery.trim()){
+      const lowerQuery = searchQuery.toLowerCase().trim();
+      friends = friends.filter(friend => 
+        friend.name?.toLowerCase().includes(lowerQuery)
+      );
+    }
+
+    return {success: true, data: friends};
+  } catch(error){
+    console.log('getFriendsListWithSearch error:', error);
+    return {success: false, msg: error.message};
+  }
+};
+
+// ============================================================================
+// LẤY USERS CÓ ≥N BẠN CHUNG (FOR HOME FEED)
+// ============================================================================
+export const getUsersWithMutualFriends = async (userId, minMutualCount = 5, limit = 50) => {
+  try {
+    if (!userId) {
+      return { success: false, msg: 'Missing userId', data: [] };
+    }
+
+    // Bước 1: Lấy danh sách bạn bè của user hiện tại
+    const { data: myFriendships, error: error1 } = await supabase
+      .from('friendships')
+      .select('userId1, userId2')
+      .or(`userId1.eq.${userId}, userId2.eq.${userId}`)
+      .eq('status', 'accepted');
+
+    if (error1) {
+      console.log('getUsersWithMutualFriends error1:', error1);
+      return { success: false, msg: error1.message, data: [] };
+    }
+
+    // Extract friend IDs
+    const myFriendIds = new Set(
+      myFriendships.map(f => f.userId1 === userId ? f.userId2 : f.userId1)
+    );
+
+    if (myFriendIds.size === 0) {
+      // Không có bạn bè → trả về mảng rỗng
+      return { success: true, data: [] };
+    }
+
+    // Bước 2: Lấy tất cả friendships của bạn bè tôi (để tìm bạn của bạn)
+    const friendIdsArray = Array.from(myFriendIds);
+    
+    const { data: friendsOfFriends, error: error2 } = await supabase
+      .from('friendships')
+      .select('userId1, userId2')
+      .eq('status', 'accepted')
+      .or(
+        friendIdsArray.map(fid => `userId1.eq.${fid}`).join(',') + ',' +
+        friendIdsArray.map(fid => `userId2.eq.${fid}`).join(',')
+      );
+
+    if (error2) {
+      console.log('getUsersWithMutualFriends error2:', error2);
+      return { success: false, msg: error2.message, data: [] };
+    }
+
+    // Bước 3: Đếm số bạn chung cho mỗi "người lạ"
+    // Map: strangerId -> Set of mutual friend IDs
+    const mutualCountMap = new Map();
+
+    for (const f of friendsOfFriends) {
+      // Với mỗi friendship, xác định ai là bạn của tôi, ai là người lạ
+      let myFriendId = null;
+      let strangerId = null;
+
+      if (myFriendIds.has(f.userId1) && !myFriendIds.has(f.userId2) && f.userId2 !== userId) {
+        myFriendId = f.userId1;
+        strangerId = f.userId2;
+      } else if (myFriendIds.has(f.userId2) && !myFriendIds.has(f.userId1) && f.userId1 !== userId) {
+        myFriendId = f.userId2;
+        strangerId = f.userId1;
+      }
+
+      if (strangerId && myFriendId) {
+        if (!mutualCountMap.has(strangerId)) {
+          mutualCountMap.set(strangerId, new Set());
+        }
+        mutualCountMap.get(strangerId).add(myFriendId);
+      }
+    }
+
+    // Bước 4: Lọc những người có ≥ minMutualCount bạn chung
+    const usersWithEnoughMutual = [];
+    for (const [strangerId, mutualSet] of mutualCountMap) {
+      if (mutualSet.size >= minMutualCount) {
+        usersWithEnoughMutual.push({
+          userId: strangerId,
+          mutualCount: mutualSet.size
+        });
+      }
+    }
+
+    // Sort by mutual count DESC và limit
+    usersWithEnoughMutual.sort((a, b) => b.mutualCount - a.mutualCount);
+    const limitedUsers = usersWithEnoughMutual.slice(0, limit);
+
+    return {
+      success: true,
+      data: limitedUsers.map(u => u.userId)
+    };
+
+  } catch (error) {
+    console.log('getUsersWithMutualFriends error:', error);
+    return { success: false, msg: error.message, data: [] };
+  }
+};
+
+// ============================================================================
+// LẤY DANH SÁCH BẠN CHUNG (MUTUAL FRIENDS)
+// ============================================================================
+export const getMutualFriendsList = async (currentUserId, targetUserId, searchQuery = '', limit = 20, offset = 0) => {
+  try {
+    if(!currentUserId || !targetUserId){
+      return {success: false, msg: 'Missing user IDs'};
+    }
+
+    // Get friends of currentUser
+    const {data: currentUserFriends, error: error1} = await supabase
+      .from('friendships')
+      .select('userId1, userId2')
+      .or(`userId1.eq.${currentUserId}, userId2.eq.${currentUserId}`)
+      .eq('status', 'accepted');
+
+    if(error1){
+      return {success: false, msg: error1.message};
+    }
+
+    // Get friends of targetUser
+    const {data: targetUserFriends, error: error2} = await supabase
+      .from('friendships')
+      .select('userId1, userId2')
+      .or(`userId1.eq.${targetUserId}, userId2.eq.${targetUserId}`)
+      .eq('status', 'accepted');
+
+    if(error2){
+      return {success: false, msg: error2.message};
+    }
+
+    // Find mutual friend IDs
+    const currentUserFriendIds = new Set(
+      currentUserFriends.map(f => f.userId1 === currentUserId ? f.userId2 : f.userId1)
+    );
+    const targetUserFriendIds = targetUserFriends.map(
+      f => f.userId1 === targetUserId ? f.userId2 : f.userId1
+    );
+
+    const mutualFriendIds = targetUserFriendIds.filter(id => currentUserFriendIds.has(id));
+
+    if(mutualFriendIds.length === 0){
+      return {success: true, data: []};
+    }
+
+    // Fetch user data for mutual friends
+    const {data: mutualFriendsData, error: error3} = await supabase
+      .from('users')
+      .select('id, name, image, bio')
+      .in('id', mutualFriendIds);
+
+    if(error3){
+      return {success: false, msg: error3.message};
+    }
+
+    let mutualFriends = mutualFriendsData;
+
+    // Client-side search filter
+    if(searchQuery && searchQuery.trim()){
+      const lowerQuery = searchQuery.toLowerCase().trim();
+      mutualFriends = mutualFriends.filter(friend => 
+        friend.name?.toLowerCase().includes(lowerQuery)
+      );
+    }
+
+    // Apply pagination
+    const paginatedFriends = mutualFriends.slice(offset, offset + limit);
+
+    return {success: true, data: paginatedFriends};
+  } catch(error){
+    console.log('getMutualFriendsList error:', error);
+    return {success: false, msg: error.message};
   }
 };

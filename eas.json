@@ -15,7 +15,8 @@
       "distribution": "internal",
       "env": {
         "NODE_OPTIONS": "--max-old-space-size=4096"
-      }
+      },
+      "channel": "preview"
     },
     "production": {
       "autoIncrement": true

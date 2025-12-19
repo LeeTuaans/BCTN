@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { theme } from '../constants/theme';
 import { hp, wp } from '../helpers/common';
-import { Avatar } from './Avatar';
-import { Button } from './Button';
+import Avatar from './Avatar';
+import Button from './Button';
 
 
 

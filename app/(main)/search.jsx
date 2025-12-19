@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -13,7 +13,6 @@ import {
 } from 'react-native';
 import Icon from '../../assets/icons';
 import Avatar from '../../components/Avatar';
-import GroupCard from '../../components/GroupCard';
 import Loading from '../../components/Loading';
 import ScreenWrapper from '../../components/ScreenWrapper';
 import UserCard from '../../components/UserCard';
@@ -25,7 +24,8 @@ import {
   deleteSearchHistoryItem,
   getSearchHistory,
   saveClickedItem,
-  searchAll
+  saveSearchHistory,
+  searchUsers,
 } from '../../services/searchService';
 
 const Search = () => {
@@ -35,12 +35,8 @@ const Search = () => {
   // ===== STATES =====
   const [query, setQuery] = useState(''); // Từ khóa tìm kiếm
   const [allUsers, setAllUsers] = useState([]); // Tất cả users tìm được
-  const [allGroups, setAllGroups] = useState([]); // Tất cả groups tìm được
   const [history, setHistory] = useState([]); // Lịch sử tìm kiếm
   const [loading, setLoading] = useState(false); // Trạng thái loading
-  
-  // ✅ 3 Tabs: 'all' | 'users' | 'groups'
-  const [activeTab, setActiveTab] = useState('all'); // Tab mặc định: Tất cả
 
   // ===== LOAD DỮ LIỆU BAN ĐẦU =====
   useEffect(() => {
@@ -62,7 +58,6 @@ const Search = () => {
       } else {
         // Clear results khi xóa query
         setAllUsers([]);
-        setAllGroups([]);
         loadHistory();
       }
     }, 300);
@@ -84,17 +79,16 @@ const Search = () => {
   /**
    * Xử lý tìm kiếm - Tìm CẢ users VÀ groups cùng lúc
    */
-  const handleSearch = async () => {
+  const handleSearch = async (shouldSaveHistory = false) => {
     if (!query.trim()) return;
 
     setLoading(true);
-
-    // ✅ Gọi searchAll - tìm cả 2 loại cùng lúc
-    const res = await searchAll(query, user.id);
-
+    const res = await searchUsers(query, user.id);
     if (res.success) {
-      setAllUsers(res.users || []);
-      setAllGroups(res.groups || []);
+      setAllUsers(res.data || []);
+      if (shouldSaveHistory) {
+        await saveSearchHistory(user.id, query.trim(), 'user', res.data.length);
+      }
       // Reload lịch sử để cập nhật query mới
       loadHistory();
     } else {
@@ -164,27 +158,6 @@ const Search = () => {
   };
 
   /**
-   * Click vào group → Lưu history → Navigate to group page
-   */
-  const handleGroupPress = async (clickedGroup) => {
-    //Lưu clicked item vào history
-    await saveClickedItem(
-          user.id,
-          query,
-          {
-            type: 'group',
-            id: clickedGroup.id,
-            name: clickedGroup.name,
-            image: clickedGroup.image
-          }
-        );
-
-        // TODO: Navigate khi có group feature
-            Alert.alert('Coming Soon', 'Tính năng Nhóm đang được phát triển');
-            // router.push(`/groupProfile?groupId=${clickedGroup.id}`);
-  };
-
-  /**
  * Click vào user từ HISTORY → Update timestamp → Navigate
  */
 const handleHistoryUserClick = async (historyItem) => {
@@ -199,23 +172,6 @@ const handleHistoryUserClick = async (historyItem) => {
     }
   );
   router.push(`/userProfile?userId=${historyItem.clickedItemId}`);
-};
-
-/**
- * Click vào group từ HISTORY → Update timestamp → Navigate
- */
-const handleHistoryGroupClick = async (historyItem) => {
-  await saveClickedItem(
-    user.id,
-    historyItem.searchQuery || '',
-    {
-      type: 'group',
-      id: historyItem.clickedItemId,
-      name: historyItem.clickedItemName,
-      image: historyItem.clickedItemImage
-    }
-  );
-  Alert.alert('Coming Soon', 'Tính năng Nhóm đang được phát triển');
 };
 
   // ===== RENDER COMPONENTS =====
@@ -245,8 +201,12 @@ const handleHistoryGroupClick = async (historyItem) => {
           autoCapitalize="none"
           autoFocus
           returnKeyType="search"
-          onSubmitEditing={Keyboard.dismiss}
+          // onSubmitEditing={Keyboard.dismiss}
           blurOnSubmit={true}
+          onSubmitEditing={() => {
+            Keyboard.dismiss();
+            handleSearch(true); // truyền true để lưu search history
+          }}
         />
         {query.length > 0 && (
           <TouchableOpacity onPress={() => setQuery('')}>
@@ -257,39 +217,7 @@ const handleHistoryGroupClick = async (historyItem) => {
     </View>
   );
 
-  /**
-   * Render 3 tabs: Tất cả | Người dùng | Nhóm
-   */
-  const renderTabs = () => (
-    <View style={styles.tabsContainer}>
-      <TouchableOpacity
-        style={[styles.tab, activeTab === 'all' && styles.tabActive]}
-        onPress={() => setActiveTab('all')}
-      >
-        <Text style={[styles.tabText, activeTab === 'all' && styles.tabTextActive]}>
-          Tất cả
-        </Text>
-      </TouchableOpacity>
 
-      <TouchableOpacity
-        style={[styles.tab, activeTab === 'users' && styles.tabActive]}
-        onPress={() => setActiveTab('users')}
-      >
-        <Text style={[styles.tabText, activeTab === 'users' && styles.tabTextActive]}>
-          Người dùng
-        </Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={[styles.tab, activeTab === 'groups' && styles.tabActive]}
-        onPress={() => setActiveTab('groups')}
-      >
-        <Text style={[styles.tabText, activeTab === 'groups' && styles.tabTextActive]}>
-          Nhóm
-        </Text>
-      </TouchableOpacity>
-    </View>
-  );
 
   /**
    * Render history item - Có thể là query hoặc clicked item
@@ -302,11 +230,9 @@ const handleHistoryGroupClick = async (historyItem) => {
           <TouchableOpacity
             style={styles.historyItemContent}
             onPress={() => {
-              // Navigate lại đến profile/group
+              // Navigate lại đến profile
               if (item.clickedItemType === 'user') {
                 handleHistoryUserClick(item);
-              } else {
-                handleHistoryGroupClick(item);
               }
             }}
           >
@@ -384,75 +310,9 @@ const handleHistoryGroupClick = async (historyItem) => {
   );
 
   /**
-   * Render TAB "TẤT CẢ" - Show cả Users và Groups theo sections
+   * Render kết quả tìm kiếm - Chỉ hiển thị users
    */
-  const renderAllTab = () => {
-    const hasUsers = allUsers.length > 0;
-    const hasGroups = allGroups.length > 0;
-
-    if (!hasUsers && !hasGroups) {
-      return renderEmptyState();
-    }
-
-    // Show top 3 của mỗi loại
-    const topUsers = allUsers.slice(0, 3);
-    const topGroups = allGroups.slice(0, 3);
-
-    return (
-      <View style={styles.allTabContainer}>
-        {/* Section: NGƯỜI DÙNG */}
-        {hasUsers && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>
-                NGƯỜI DÙNG ({allUsers.length})
-              </Text>
-              {allUsers.length > 3 && (
-                <TouchableOpacity onPress={() => setActiveTab('users')}>
-                  <Text style={styles.seeAllButton}>Xem tất cả</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-            {topUsers.map((item) => (
-              <UserCard
-                key={item.id}
-                user={item}
-                onPress={() => handleUserPress(item)}
-              />
-            ))}
-          </View>
-        )}
-
-        {/* Section: NHÓM */}
-        {hasGroups && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>
-                NHÓM ({allGroups.length})
-              </Text>
-              {allGroups.length > 3 && (
-                <TouchableOpacity onPress={() => setActiveTab('groups')}>
-                  <Text style={styles.seeAllButton}>Xem tất cả</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-            {topGroups.map((item) => (
-              <GroupCard
-                key={item.id}
-                group={item}
-                onPress={() => handleGroupPress(item)}
-              />
-            ))}
-          </View>
-        )}
-      </View>
-    );
-  };
-
-  /**
-   * Render TAB "NGƯỜI DÙNG" - Chỉ show users
-   */
-  const renderUsersTab = () => {
+  const renderSearchResults = () => {
     if (allUsers.length === 0) {
       return renderEmptyState();
     }
@@ -469,45 +329,6 @@ const handleHistoryGroupClick = async (historyItem) => {
             <UserCard
               user={item}
               onPress={() => handleUserPress(item)}
-            />
-          )}
-          showsVerticalScrollIndicator={false}
-          onScrollBeginDrag={() => Keyboard.dismiss()}
-        />
-      </View>
-    );
-  };
-
-  /**
-   * Render TAB "NHÓM" - Show "Coming soon" message
-   */
-  const renderGroupsTab = () => {
-    // Groups feature chưa làm
-    if (allGroups.length === 0) {
-      return (
-        <View style={styles.comingSoonContainer}>
-          <Icon name="user" size={hp(8)} strokeWidth={1.5} color={theme.colors.textLight} />
-          <Text style={styles.comingSoonTitle}>Tính năng Nhóm</Text>
-          <Text style={styles.comingSoonText}>
-            Đang được phát triển và sẽ ra mắt sớm
-          </Text>
-        </View>
-      );
-    }
-
-    // Nếu có groups (tương lai)
-    return (
-      <View style={styles.resultsContainer}>
-        <Text style={styles.resultsCount}>
-          {allGroups.length} kết quả
-        </Text>
-        <FlatList
-          data={allGroups}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <GroupCard
-              group={item}
-              onPress={() => handleGroupPress(item)}
             />
           )}
           showsVerticalScrollIndicator={false}
@@ -547,17 +368,8 @@ const handleHistoryGroupClick = async (historyItem) => {
       return renderHistory();
     }
 
-    // Đã search → Show results theo tab
-    switch (activeTab) {
-      case 'all':
-        return renderAllTab();
-      case 'users':
-        return renderUsersTab();
-      case 'groups':
-        return renderGroupsTab();
-      default:
-        return null;
-    }
+    // Đã search → Show results
+    return renderSearchResults();
   };
 
   // ===== MAIN RENDER =====
@@ -567,9 +379,6 @@ const handleHistoryGroupClick = async (historyItem) => {
         <View style={styles.container}>
           {/* Header với Search Bar */}
           {renderHeader()}
-          
-          {/* Tabs - Chỉ hiện khi đã search */}
-          {query.trim() && renderTabs()}
           
           {/* Content */}
           {renderContent()}
@@ -619,34 +428,6 @@ const styles = StyleSheet.create({
     color: theme.colors.text,
   },
 
-  // Tabs
-  tabsContainer: {
-    flexDirection: 'row',
-    paddingHorizontal: wp(4),
-    marginBottom: hp(2),
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.gray,
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: hp(1.2),
-    alignItems: 'center',
-    borderBottomWidth: 2,
-    borderBottomColor: 'transparent',
-  },
-  tabActive: {
-    borderBottomColor: theme.colors.primary,
-  },
-  tabText: {
-    fontSize: hp(1.8),
-    color: theme.colors.textLight,
-    fontWeight: theme.fonts.medium,
-  },
-  tabTextActive: {
-    color: theme.colors.primary,
-    fontWeight: theme.fonts.semibold,
-  },
-
   // History
   historyContainer: {
     paddingHorizontal: wp(4),
@@ -694,32 +475,6 @@ const styles = StyleSheet.create({
     marginTop: hp(0.3),
   },
 
-  // Tab "Tất cả" - Sections
-  allTabContainer: {
-    flex: 1,
-    paddingHorizontal: wp(4),
-  },
-  section: {
-    marginBottom: hp(3),
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: hp(1.5),
-  },
-  sectionTitle: {
-    fontSize: hp(1.8),
-    fontWeight: theme.fonts.bold,
-    color: theme.colors.textDark,
-    letterSpacing: 0.5,
-  },
-  seeAllButton: {
-    fontSize: hp(1.6),
-    color: theme.colors.primary,
-    fontWeight: theme.fonts.medium,
-  },
-
   // Results
   resultsContainer: {
     flex: 1,
@@ -749,25 +504,5 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: theme.colors.textLight,
     marginTop: hp(2),
-  },
-
-  // Coming Soon
-  comingSoonContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: wp(8),
-  },
-  comingSoonTitle: {
-    fontSize: hp(2.5),
-    fontWeight: theme.fonts.bold,
-    color: theme.colors.textDark,
-    marginTop: hp(2),
-  },
-  comingSoonText: {
-    fontSize: hp(1.8),
-    textAlign: 'center',
-    color: theme.colors.textLight,
-    marginTop: hp(1),
   },
 });

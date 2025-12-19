@@ -117,27 +117,49 @@ export const getMessages = async(conversationId, limit=20, before=null) => {
   }
 };
 
-export const sendMessage = async({conversationId, sender_id, content}) => {
+export const sendMessage = async({conversationId, sender_id, content, attachmentType = null, attachmentUrl = null}) => {
   try {
-    if(!conversationId || !sender_id || !content){
+    if(!conversationId || !sender_id){
       return {success: false, msg: 'Missing required fields'};
     }
 
-    if(content.trim() === ''){
+    // If no attachment, content is required
+    if(!attachmentType && !content){
       return {success: false, msg: 'Message cannot be empty'};
     }
 
-    if(content.length > 5000) {
+    if(content && content.trim() === '' && !attachmentType){
+      return {success: false, msg: 'Message cannot be empty'};
+    }
+
+    if(content && content.length > 5000) {
       return {success: false, msg: "Message too long (max 5000 characters)"};
     }
 
+    // Prepare message content
+    let messageContent = content?.trim() || '';
+    
+    // If only attachment, set default content
+    if (attachmentType && !messageContent) {
+      messageContent = attachmentType === 'image' ? 'Hình ảnh' : 'Video';
+    }
+
+    const insertData = {
+      conversation_id: conversationId,
+      sender_id: sender_id,
+      content: messageContent,
+    };
+
+    // Add attachment fields if present
+    if (attachmentType && attachmentUrl) {
+      insertData.attachment_type = attachmentType;
+      insertData.attachment_url = attachmentUrl;
+    }
+
+    // 1️⃣ Insert message
     const {data, error} = await supabase
       .from('messages')
-      .insert({
-        conversation_id: conversationId,
-        sender_id: sender_id,
-        content:  content.trim(),
-      })
+      .insert(insertData)
       .select(`
         *,
         sender: sender_id(id, image, name)  
@@ -148,6 +170,12 @@ export const sendMessage = async({conversationId, sender_id, content}) => {
       console.log('sentMessage error: ', error);
       return {success: false, msg: error.message};
     }
+
+    // ✅ KHÔNG CẦN UPDATE conversations thủ công nữa
+    // Database trigger sẽ tự động update:
+    // - last_message_id, last_message_at, last_message_content
+    // - user1_unread hoặc user2_unread (+1)
+    // Trigger: update_conversation_on_new_message()
 
     return {success: true, data};
 
@@ -163,6 +191,7 @@ export const markMessagesAsRead = async(conversationId, userId, messageId =null)
       return {success: false, msg: 'Missing required fields'};
     }
 
+    // 1️⃣ Update messages table
     let query = supabase
       .from('messages')
       .update({
@@ -183,6 +212,32 @@ export const markMessagesAsRead = async(conversationId, userId, messageId =null)
     if(error){
       console.log('markMessagesAsRead error: ', error);
       return {success: false, msg: error.message};
+    }
+
+    // 2️⃣ ✅ RESET unread count trong conversations table
+    // Fetch conversation để biết user này là user1 hay user2
+    const { data: conv, error: convError } = await supabase
+      .from('conversations')
+      .select('user1_id, user2_id')
+      .eq('id', conversationId)
+      .single();
+
+    if (convError || !conv) {
+      console.log('markMessagesAsRead: Cannot fetch conversation', convError);
+      // Không return error vì messages đã được mark
+    } else {
+      // Xác định field cần reset
+      const unreadField = conv.user1_id === userId ? 'user1_unread' : 'user2_unread';
+      
+      // Reset về 0
+      const { error: updateError } = await supabase
+        .from('conversations')
+        .update({ [unreadField]: 0 })
+        .eq('id', conversationId);
+
+      if (updateError) {
+        console.log('markMessagesAsRead: Cannot update conversation unread count', updateError);
+      }
     }
 
     return {success: true};
@@ -259,12 +314,43 @@ export const deleteMessage = async(messageId, userId) => {
       return { success: false, msg: 'Missing required fields' };
     }
 
+    // First, get the message to check for attachments
+    const { data: message, error: fetchError } = await supabase
+      .from('messages')
+      .select('attachment_url, attachment_type')
+      .eq('id', messageId)
+      .eq('sender_id', userId)
+      .single();
+
+    if (fetchError) {
+      console.log('deleteMessage fetch error:', fetchError);
+      return { success: false, msg: fetchError.message };
+    }
+
+    // If message has attachment, delete the file from storage
+    if (message?.attachment_url) {
+      const { deleteFile } = await import('./imageService');
+      
+      console.log('deleteMessage - attachment_url:', message.attachment_url);
+      
+      const deleteResult = await deleteFile(message.attachment_url);
+      if (!deleteResult.success) {
+        console.log('Failed to delete attachment file:', deleteResult.msg);
+        // Continue with message deletion even if file deletion fails
+      } else {
+        console.log('File deleted successfully');
+      }
+    }
+
+    // Update message as deleted
     const { error } = await supabase
       .from('messages')
       .update({
         is_deleted: true,
         deleted_at: new Date().toISOString(),
         content: '[Tin nhắn đã bị xóa]',
+        attachment_url: null,
+        attachment_type: null,
       })
       .eq('id', messageId)
       .eq('sender_id', userId); // Only sender can delete
@@ -355,6 +441,7 @@ export const getTotalUnreadCount = async (userId) => {
 
 /**
  * Update user online/offline status
+ * Sử dụng UPSERT để đảm bảo tạo record nếu chưa có
  */
 export const updatePresence = async(userId, isOnline) => {
   try {
@@ -362,15 +449,36 @@ export const updatePresence = async(userId, isOnline) => {
       return { success: false, msg: 'Missing user ID' };
     }
 
+    console.log(`[chatService] updatePresence: userId=${userId}, isOnline=${isOnline}`);
+
+    // Sử dụng RPC function với logic UPSERT
     const {error} = await supabase.rpc('update_user_presence', {
       p_user_id: userId,
       p_is_online: isOnline,
     });
 
     if(error) {
-      console.log('updatePresence error:', error);
-      return { success: false, msg: error.message };
+      console.log('updatePresence RPC error:', error);
+      
+      // Fallback: Thử UPSERT trực tiếp nếu RPC fail
+      const now = new Date().toISOString();
+      const { error: upsertError } = await supabase
+        .from('user_presence')
+        .upsert({
+          user_id: userId,
+          is_online: isOnline,
+          last_seen: isOnline ? null : now, // Chỉ update last_seen khi offline
+          updated_at: now,
+        }, {
+          onConflict: 'user_id'
+        });
+      
+      if (upsertError) {
+        console.log('updatePresence upsert fallback error:', upsertError);
+        return { success: false, msg: upsertError.message };
+      }
     }
+    
     return { success: true };
   } catch (error) {
     console.log('updatePresence catch error:', error);
@@ -380,6 +488,7 @@ export const updatePresence = async(userId, isOnline) => {
 
 /**
  * Get single user presence status
+ * Trả về is_online: false nếu không tìm thấy record (user chưa bao giờ online)
  */
 export const getUserPresence = async (userId) => {
   try {
@@ -398,14 +507,14 @@ export const getUserPresence = async (userId) => {
       return { success: false, msg: error.message };
     }
 
-    // Return default if not found
+    // Return offline default if no record found
     if(!data) {
       return {
         success: true,
         data: {
           user_id: userId,
           is_online: false,
-          last_seen: new Date().toISOString(),
+          last_seen: null, // null = chưa bao giờ online
         },
       };
     }
@@ -471,7 +580,7 @@ export const editMessage = async(messageId, newContent, userId) => {
     // First, get the message to check ownership and get original content
     const {data: message, error: fetchError} = await supabase
       .from('messages')
-      .select('sender_id, content, is_edited')
+      .select('sender_id, content, is_edited, conversation_id')
       .eq('id', messageId)
       .single();
 
@@ -507,6 +616,20 @@ export const editMessage = async(messageId, newContent, userId) => {
     if (error) {
       console.log('editMessage error:', error);
       return { success: false, msg: error.message };
+    }
+
+    // ✅ Update conversation's last_message_content if this is the last message
+    const { data: conv, error: convError } = await supabase
+      .from('conversations')
+      .select('last_message_id')
+      .eq('id', message.conversation_id)
+      .single();
+
+    if (!convError && conv?.last_message_id === messageId) {
+      await supabase
+        .from('conversations')
+        .update({ last_message_content: newContent.trim() })
+        .eq('id', message.conversation_id);
     }
 
     return { success: true, data };

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ScrollView,
   StyleSheet,
@@ -12,6 +12,7 @@ import { hp } from "../helpers/common";
 import { searchFriendsForMention } from "../services/mentionService";
 import Avatar from "./Avatar";
 
+const ZWSP = "\u200b";
 const MentionInput = ({
   value,
   onChangeText,
@@ -32,44 +33,112 @@ const MentionInput = ({
     }
   }, [initialMention]);
 
+  // const handleTextChange = async (text) => {
+  //   onChangeText(text);
+
+  //   const lastAtIndex = text.lastIndexOf("@");
+
+  //   if (lastAtIndex === -1) {
+  //     setShowSuggestions(false);
+  //     return;
+  //   }
+
+  //   const textAfterAt = text.substring(lastAtIndex + 1);
+
+  //   const mentionMatch = textAfterAt.match(
+  //     /^([\w\u00C0-\u024F\u1E00-\u1EFF ]*)$/ 
+  //   );
+
+  //   if (!mentionMatch) {
+  //     setShowSuggestions(false);
+  //     return;
+  //   }
+
+  //   const query = mentionMatch[1].trim();
+  //   setMentionQuery(query);
+
+  //   if (query.length >= 0) {
+  //     setShowSuggestions(true);
+
+  //     const res = await searchFriendsForMention(query, userId);
+  //     if (res.success) {
+  //       setSuggestions(res.data || []);
+  //     }
+  //   } else {
+  //     setShowSuggestions(false);
+  //   }
+  // };
+
   const handleTextChange = async (text) => {
     onChangeText(text);
 
+    // 1. Không có @ → tắt suggestion
     const lastAtIndex = text.lastIndexOf("@");
-
     if (lastAtIndex === -1) {
       setShowSuggestions(false);
+      setSuggestions([]);
       return;
     }
 
+    // 2. Lấy phần sau dấu @ (đến hết string)
     const textAfterAt = text.substring(lastAtIndex + 1);
 
-    const mentionMatch = textAfterAt.match(/^(\w*)$/);
+    // Cho phép chữ, số, tiếng Việt có dấu và khoảng trắng
+    const mentionMatch = textAfterAt.match(
+      /^([\w\u00C0-\u024F\u1E00-\u1EFF ]*)$/
+    );
 
+    // Nếu sau @ xuất hiện ký tự lạ ( dấu chấm câu, xuống dòng... ) → coi như kết thúc mention
     if (!mentionMatch) {
       setShowSuggestions(false);
+      setSuggestions([]);
       return;
     }
 
-    const query = mentionMatch[1];
-    setMentionQuery(query);
+    // Query là phần đang gõ sau @, bỏ khoảng trắng dư ở hai đầu
+    const query = mentionMatch[1].trim(); // ví dụ "@N" -> "N", "@Nhiii" -> "Nhiii", "@Lê Ho" -> "Lê Ho"
 
-    if (query.length >= 0) {
-      setShowSuggestions(true);
+    // 3. Luôn hiển thị suggestion khi đang trong context @...
+    setShowSuggestions(true);
 
-      const res = await searchFriendsForMention(query, userId);
-      if (res.success) {
-        setSuggestions(res.data || []);
-      }
+    // Gọi API search
+    if (!userId) {
+      setSuggestions([]);
+      return;
+    }
+
+    // setLoading(true);
+    const res = await searchFriendsForMention(query, userId);
+    // setLoading(false);
+
+    if (res.success) {
+      setSuggestions(res.data || []);
     } else {
-      setShowSuggestions(false);
+      setSuggestions([]);
     }
   };
 
+
   const handleSelectMention = (user) => {
     const lastAtIndex = value.lastIndexOf("@");
+    if (lastAtIndex === -1) return;
+
     const textBeforeAt = value.substring(0, lastAtIndex);
-    const newText = `${textBeforeAt}@${user.name}`;
+
+    // Phần sau dấu @ đang gõ dở (ví dụ "@lehoa")
+    const textAfterAt = value.substring(lastAtIndex + 1);
+
+    // Xoá đoạn query đang gõ dở sau @, giữ lại phần còn lại (dấu cách, text phía sau…)
+    const cleanedAfter = textAfterAt.replace(
+      /^([\w\u00C0-\u024F\u1E00-\u1EFF]*)/,
+      ""
+    );
+
+    // Chèn tên đầy đủ + ZWSP để đánh dấu kết thúc mention
+    // Nếu sau đó không bắt đầu bằng khoảng trắng thì tự thêm 1 space
+    const newText = `${textBeforeAt}@${user.name}${ZWSP}${
+      cleanedAfter.startsWith(" ") ? "" : " "
+    }${cleanedAfter}`;
 
     onChangeText(newText);
     setShowSuggestions(false);

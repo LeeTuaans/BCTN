@@ -21,60 +21,111 @@ const calculateMutualFriends = async (userId1, userId2) => {
   }
 };
 
+// export const searchUsers = async (query, currentUserId) => {
+//   try {
+//     if(!currentUserId){
+//       return {success: false, msg: 'Missing currentUserId'};
+//     }
+
+//     // khởi tạo query cơ bản
+//     let supabaseQuery = supabase
+//       .from('users')
+//       .select('id, name, image, email, address, bio')
+//       .neq('id', currentUserId) // không hiện thị chính mình trong kết quả
+//       .limit(20);
+
+//       if(query && query.trim()){
+//         const searchTerm = query.trim();
+//         const pattern = `%${searchTerm}%`
+
+//         supabaseQuery = supabaseQuery.or(
+//           `name.ilike.${pattern},` +
+//           `email.ilike.${pattern},` +
+//           `bio.ilike.${pattern}`
+//         );
+//       }
+
+//       const {data, error} = await supabaseQuery;
+
+//       if(error){
+//         console.log('searchUsers error:', error);
+//         return { success: false, msg: error.message };
+//       }
+
+//       // Lưu lịch sử tìm kiếm 
+//       if(query && query.trim()){
+//         await saveSearchHistory(currentUserId, query.trim(), 'user', data.length);
+//       }
+
+//       const friendIdsRes = await getFriendIds(currentUserId);
+//       const friendIds = friendIdsRes.success ? friendIdsRes.data : [];
+
+//       const usersWithInfo = await Promise.all(
+//         data.map(async (user) => {
+//           const isFriend = friendIds.includes(user.id);
+
+//           const mutualCount = await calculateMutualFriends(currentUserId, user.id);
+//           return {
+//             ...user,
+//             isFriend,
+//             mutualFriendsCount: mutualCount
+//           };
+//         })
+//       );
+
+//       return { success: true, data: usersWithInfo };
+
+//   } catch (error) {
+//     console.log('searchUsers error:', error);
+//     return { success: false, msg: error.message };
+//   }
+// };
 export const searchUsers = async (query, currentUserId) => {
   try {
-    if(!currentUserId){
-      return {success: false, msg: 'Missing currentUserId'};
+    if (!currentUserId) {
+      return { success: false, msg: 'Missing currentUserId' };
     }
 
-    // khởi tạo query cơ bản
     let supabaseQuery = supabase
       .from('users')
-      .select('id, name, image, email, department, address, studentId')
-      .neq('id', currentUserId) // không hiện thị chính mình trong kết quả
+      .select('id, name, image, email, address, bio')
+      .neq('id', currentUserId)
       .limit(20);
 
-      if(query && query.trim()){
-        const searchTerm = query.trim();
-        const pattern = `%${searchTerm}%`
+    if (query && query.trim()) {
+      const searchTerm = query.trim();
+      const pattern = `%${searchTerm}%`;
 
-        supabaseQuery = supabaseQuery.or(
-          `name.ilike.${pattern},` +
-          `email.ilike.${pattern},` +
-          `studentId.ilike.${pattern},` +
-          `department.ilike.${pattern}`
-        );
-      }
-
-      const {data, error} = await supabaseQuery;
-
-      if(error){
-        console.log('searchUsers error:', error);
-        return { success: false, msg: error.message };
-      }
-
-      // Lưu lịch sử tìm kiếm 
-      if(query && query.trim()){
-        await saveSearchHistory(currentUserId, query.trim(), 'user', data.length);
-      }
-
-      const friendIdsRes = await getFriendIds(currentUserId);
-      const friendIds = friendIdsRes.success ? friendIdsRes.data : [];
-
-      const usersWithInfo = await Promise.all(
-        data.map(async (user) => {
-          const isFriend = friendIds.includes(user.id);
-
-          const mutualCount = await calculateMutualFriends(currentUserId, user.id);
-          return {
-            ...user,
-            isFriend,
-            mutualFriendsCount: mutualCount
-          };
-        })
+      supabaseQuery = supabaseQuery.or(
+        `name.ilike.${pattern},` +
+        `email.ilike.${pattern},` +
+        `bio.ilike.${pattern}`
       );
+    }
 
-      return { success: true, data: usersWithInfo };
+    const { data, error } = await supabaseQuery;
+
+    if (error) {
+      console.log('searchUsers error:', error);
+      return { success: false, msg: error.message };
+    }
+
+    const friendIdsRes = await getFriendIds(currentUserId);
+    const friendIds = friendIdsRes.success ? friendIdsRes.data : [];
+
+    const usersWithInfo = await Promise.all(
+      data.map(async (user) => {
+        const isFriend = friendIds.includes(user.id);
+        const mutualCount = await calculateMutualFriends(currentUserId, user.id);
+        return {
+          ...user,
+          isFriend,
+          mutualFriendsCount: mutualCount
+        };
+      })
+    );
+
+    return { success: true, data: usersWithInfo };
 
   } catch (error) {
     console.log('searchUsers error:', error);
@@ -82,88 +133,8 @@ export const searchUsers = async (query, currentUserId) => {
   }
 };
 
-// search groups
-export const searchGroups = async (query, currentUserId) => {
-  try {
-    // TODO: Implement khi có Group feature
-    // Sẽ tìm kiếm trong bảng 'groups' (chưa tạo)
-    
-    console.log('⏸️ searchGroups - Chức năng chưa được implement');
-    
-    // Trả về empty array tạm thời
-    return { 
-      success: true, 
-      data: [], 
-      msg: 'Group search coming soon' 
-    };
-    
-    /* 
-    // CODE MẪU CHO TƯƠNG LAI:
-    const { data, error } = await supabase
-      .from('groups')
-      .select('id, name, description, image, memberCount, privacy')
-      .textSearch('searchVector', query.trim(), {
-        type: 'websearch',
-        config: 'english'
-      })
-      .limit(20);
-
-    if (error) {
-      return { success: false, msg: error.message };
-    }
-
-    // Lưu lịch sử
-    await saveSearchHistory(currentUserId, query.trim(), 'group', data.length);
-
-    return { success: true, data };
-    */
-  } catch (error) {
-    console.log('searchGroups error:', error);
-    return { success: false, msg: error.message };
-  }
-};
-
-export const searchAll = async (query, currentUserId) => {
-  try {
-    const [usersRes, groupsRes] = await Promise.all([
-      searchUsers(query, currentUserId),
-      searchGroups(query, currentUserId)
-    ]);
-    return {
-      success: true,
-      users: usersRes.success ? usersRes.data : [],
-      groups: groupsRes.success ? groupsRes.data : []
-    };
-  } catch (error) {
-    console.log('searchAll error:', error);
-    return{
-      success: false,
-      users: [],
-      groups: [],
-      msg: error.message
-    };
-  }
-};
 
 export const saveSearchHistory = async (userId, query, searchType, resultCount) => {
-  // try {
-  //   const {error} = await supabase
-  //     .from('search_history')
-  //     .insert({
-  //       userId,
-  //       searchQuery: query,
-  //       searchType, // user hoac group
-  //       resultCount
-  //     });
-
-  //     if( error) {
-  //       console.log('saveSearchHistory error:', error);
-  //     }
-  //     return { success: true };
-  // } catch (error) {
-  //   console.log('saveSearchHistory error:', error);
-  //   return { success: false};
-  // }
   try {
     // xóa query cũ (nếu có)
     const {data: exitstingQueries} = await supabase

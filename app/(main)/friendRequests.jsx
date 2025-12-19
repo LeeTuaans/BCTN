@@ -150,7 +150,7 @@ const FriendRequests = () => {
     // Guard: Không setup nếu chưa có user
     if (!user?.id) return;
 
-    console.log(`🤝 [FriendRequests] Setting up realtime for user ${user.id}`);
+    console.log(`[FriendRequests] Setting up realtime for user ${user.id}`);
 
     // ─────────────────────────────────────────────────────────────
     // SUBSCRIBE INSERT: Khi nhận friend request mới
@@ -162,20 +162,16 @@ const FriendRequests = () => {
       filter: `userId1=eq.${user.id},userId2=eq.${user.id}`,
       event: "INSERT",
       onInsert: async (payload) => {
-        console.log(`📨 [FriendRequests] New request received:`, payload.new);
-        
         // Kiểm tra xem user có phải là người nhận không
         const isReceiver = 
           payload.new.requesterId !== user.id &&
           (payload.new.userId1 === user.id || payload.new.userId2 === user.id);
         
         if (!isReceiver) {
-          console.log(`⚠️ [FriendRequests] User is not receiver, skip`);
           return;
         }
 
         // Refresh list để lấy request mới với thông tin đầy đủ
-        console.log(`✅ [FriendRequests] Refreshing received requests...`);
         await fetchReceivedRequests();
       },
     });
@@ -189,11 +185,8 @@ const FriendRequests = () => {
       filter: `userId1=eq.${user.id},userId2=eq.${user.id}`,
       event: "UPDATE",
       onUpdate: async (payload) => {
-        console.log(`🔄 [FriendRequests] Request updated:`, payload.new);
-        
         // Nếu status thay đổi → Refresh cả 2 lists
         if (payload.old.status !== payload.new.status) {
-          console.log(`✅ [FriendRequests] Status changed, refreshing both lists...`);
           await Promise.all([
             fetchReceivedRequests(),
             fetchSentRequests(),
@@ -211,10 +204,7 @@ const FriendRequests = () => {
       filter: `userId1=eq.${user.id},userId2=eq.${user.id}`,
       event: "DELETE",
       onDelete: async (payload) => {
-        console.log(`🗑️ [FriendRequests] Request deleted:`, payload.old);
-        
         // Refresh cả 2 lists
-        console.log(`✅ [FriendRequests] Refreshing both lists...`);
         await Promise.all([
           fetchReceivedRequests(),
           fetchSentRequests(),
@@ -226,12 +216,11 @@ const FriendRequests = () => {
     // CLEANUP: Xóa channels khi unmount
     // ─────────────────────────────────────────────────────────────
     return () => {
-      console.log(`🧹 [FriendRequests] Cleanup realtime for user ${user.id}`);
       cleanupChannel(`friend_requests_received_${user.id}`);
       cleanupChannel(`friend_requests_updated_${user.id}`);
       cleanupChannel(`friend_requests_deleted_${user.id}`);
     };
-  }, [user?.id]); // ⚠️ CHỈ re-run khi user id thay đổi
+  }, [user?.id]);
 
   
   /**

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { getConversations, getMessages, getTotalUnreadCount, markMessagesAsRead, sendMessage, updateTypingStatus } from "../services/chatService";
 import { useAuth } from "./AuthContext";
@@ -6,9 +6,16 @@ import { useRealtime } from "./RealtimeContext";
 
 const ChatContext = createContext();
 
+// Generate unique instance ID để track multiple mounts
+let instanceCounter = 0;
+
 export const ChatProvider = ({ children}) => {
+  const instanceIdRef = useRef(++instanceCounter);
+  const instanceId = instanceIdRef.current;
+  
   const {user} = useAuth();
   const { setupChannel, cleanupChannel } = useRealtime();
+  const isMountedRef = useRef(true);
 
   // Conversations list
   const [conversations, setConversations] = useState([]);
@@ -26,17 +33,37 @@ export const ChatProvider = ({ children}) => {
   // Unread count (for badge)
   const [totalUnreadCount, setTotalUnreadCount] = useState(0);
 
-   /**
+  // Log instance creation
+  useEffect(() => {
+    return () => {
+      console.log(` [ChatContext #${instanceId}] Destroyed`);
+    };
+  }, [instanceId]);
+
+   // Cleanup on unmount
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      //  Cleanup all typing timeouts
+      Object.values(typingTimeoutsRef.current).forEach(timeout => {
+        if (timeout) clearTimeout(timeout);
+      });
+      typingTimeoutsRef.current = {};
+    };
+  }, []);
+
+  /**
    * Load conversations list
    */
   const loadConversations = useCallback(async () =>{
-    if(!user?.id) return;
+    if(!user?.id || !isMountedRef.current) return;
 
-    setConversationsLoading(true);
+    if(isMountedRef.current) setConversationsLoading(true);
     const res = await getConversations(user.id);
-    setConversationsLoading(false);
+    if(isMountedRef.current) setConversationsLoading(false);
 
-    if(res.success){
+    if(res.success && isMountedRef.current){
       setConversations(res.data);
     } else {
       console.log('loadConversations error:', res.msg);
@@ -47,23 +74,27 @@ export const ChatProvider = ({ children}) => {
    * Load messages trong conversation
    */
   const loadMessages = useCallback(async (conversationId, loadMore = false) => {
-    if(!conversationId) return;
+    if(!conversationId || !isMountedRef.current) return;
 
-    setMessagesLoading(true);
+    if(isMountedRef.current) setMessagesLoading(true);
 
     const before = loadMore && messages.length > 0 ? messages[messages.length - 1].created_at : null;
-    const res = await getMessages(conversationId, 20, before);
-    setMessagesLoading(false);
+    // ✅ Giới hạn 50 messages/lần để tránh OOM
+    const res = await getMessages(conversationId, 50, before);
+    if(isMountedRef.current) setMessagesLoading(false);
 
-    if(res.success) {
+    if(res.success && isMountedRef.current) {
       const newMessages = res.data;
       if(loadMore) {
-        // show các tin nhắn cũ hơn
-        setMessages(prev => [...prev,...newMessages]);
+        // ✅ Giới hạn tổng messages trong memory (max 200)
+        setMessages(prev => {
+          const combined = [...prev, ...newMessages];
+          return combined.slice(0, 200); // Chỉ giữ 200 messages mới nhất
+        });
       } else {
         setMessages(newMessages);
       }
-      setHasMoreMessages(newMessages.length === 20);
+      setHasMoreMessages(newMessages.length === 50);
     } else {
       console.log('loadMessages error:', res.msg);
     }
@@ -104,16 +135,27 @@ export const ChatProvider = ({ children}) => {
   // MESSAGE ACTIONS
   // ============================================================================
   /**
-   * Send message
+   * Send message (with optional attachment)
    */
-  const handleSendMessage = useCallback(async (conversationId, content) => {
-    if(!user?.id || !conversationId || !content?.trim()) return;
+  const handleSendMessage = useCallback(async (conversationId, content, attachmentType = null, attachmentUrl = null) => {
+    if(!user?.id || !conversationId) return { success: false, msg: 'Missing data' };
+    
+    // Require either content or attachment
+    if(!content?.trim() && !attachmentType) return { success: false, msg: 'Message cannot be empty' };
+
+    // Prepare display content for optimistic UI
+    let displayContent = content?.trim() || '';
+    if (attachmentType && !displayContent) {
+      displayContent = attachmentType === 'image' ? 'Hình ảnh' : 'Video';
+    }
 
     const tempMessage ={
       id: `temp-${Date.now()}`,
       conversation_id: conversationId,
       sender_id: user.id,
-      content: content.trim(),
+      content: displayContent,
+      attachment_type: attachmentType,
+      attachment_url: attachmentUrl,
       created_at: new Date().toISOString(),
       is_read: false,
       is_delete: false,
@@ -132,7 +174,9 @@ export const ChatProvider = ({ children}) => {
     const res = await sendMessage({
       conversationId,
       sender_id: user.id,
-      content: content.trim(),
+      content: content?.trim() || '',
+      attachmentType,
+      attachmentUrl,
     });
 
     if(res.success) {
@@ -201,7 +245,14 @@ const handleEditMessage = useCallback(async (messageId, newContent) => {
     return { success: false, msg: 'Missing data' };
   }
 
-   // Optimistic update
+  // Tìm message cần edit để lấy conversation_id
+  const targetMessage = messages.find(msg => msg.id === messageId);
+  const conversationId = targetMessage?.conversation_id || currentConversationId;
+  
+  // Kiểm tra xem đây có phải tin nhắn mới nhất không (messages[0] là mới nhất)
+  const isLatestMessage = messages.length > 0 && messages[0].id === messageId;
+
+   // Optimistic update messages
   const originalMessages = [...messages];
   setMessages(prev => prev.map(msg => msg.id === messageId ? {
      ...msg, 
@@ -212,6 +263,20 @@ const handleEditMessage = useCallback(async (messageId, newContent) => {
   : msg
 ));
 
+  // Optimistic update conversations nếu đây là tin nhắn cuối cùng
+  const originalConversations = [...conversations];
+  if (conversationId && isLatestMessage) {
+    setConversations(prev => prev.map(conv => {
+      if (conv.id === conversationId) {
+        return {
+          ...conv,
+          last_message_content: newContent.trim(),
+        };
+      }
+      return conv;
+    }));
+  }
+
   // Call API
   const { editMessage: editMessageAPI } = await import('../services/chatService');
   const res = await editMessageAPI(messageId, newContent, user.id);
@@ -219,12 +284,13 @@ const handleEditMessage = useCallback(async (messageId, newContent) => {
   if(!res.success) {
     // Rollback on error
     setMessages(originalMessages);
+    setConversations(originalConversations);
     console.log('handleEditMessage error:', res.msg);
     return { success: false, msg: res.msg };
   }
   return { success: true };
 
-},[user?.id, messages]);
+},[user?.id, messages, conversations, currentConversationId]);
 
 
 /**
@@ -233,7 +299,14 @@ const handleEditMessage = useCallback(async (messageId, newContent) => {
 const handleDeleteMessage = useCallback(async (messageId) => {
   if (!user?.id || !messageId) return { success: false, msg: 'Missing data' };
 
-  // Optimistic update
+  // Tìm message cần delete để lấy conversation_id
+  const targetMessage = messages.find(msg => msg.id === messageId);
+  const conversationId = targetMessage?.conversation_id || currentConversationId;
+  
+  // Kiểm tra xem đây có phải tin nhắn mới nhất không (messages[0] là mới nhất)
+  const isLatestMessage = messages.length > 0 && messages[0].id === messageId;
+
+  // Optimistic update messages
   const originalMessages = [...messages];
   setMessages(prev => prev.map(msg => 
     msg.id === messageId 
@@ -246,6 +319,20 @@ const handleDeleteMessage = useCallback(async (messageId) => {
       : msg
   ));
 
+  // Optimistic update conversations nếu đây là tin nhắn cuối cùng
+  const originalConversations = [...conversations];
+  if (conversationId && isLatestMessage) {
+    setConversations(prev => prev.map(conv => {
+      if (conv.id === conversationId) {
+        return {
+          ...conv,
+          last_message_content: '[Tin nhắn đã bị xóa]',
+        };
+      }
+      return conv;
+    }));
+  }
+
   // Call API
   const { deleteMessage: deleteMessageAPI } = await import('../services/chatService');
   const res = await deleteMessageAPI(messageId, user.id);
@@ -253,12 +340,13 @@ const handleDeleteMessage = useCallback(async (messageId) => {
   if (!res.success) {
     // Rollback on error
     setMessages(originalMessages);
+    setConversations(originalConversations);
     console.log('handleDeleteMessage error:', res.msg);
     return { success: false, msg: res.msg };
   }
   
   return { success: true };
-}, [user?.id, messages]);
+}, [user?.id, messages, conversations, currentConversationId]);
 
 
 
@@ -273,7 +361,7 @@ const handleDeleteMessage = useCallback(async (messageId) => {
    * Handle realtime events cho conversations
    */
   const handleConversationEvent = useCallback(async (payload) => {
-    console.log('[Chat] Conversation event: ', payload.eventType);
+    if (!isMountedRef.current) return;
 
     const conversation = payload.new || payload.old;
       if (conversation && user?.id) {
@@ -282,13 +370,14 @@ const handleDeleteMessage = useCallback(async (messageId) => {
         conversation.user2_id === user.id;
       
         if (!isRelevant) {
-          console.log('[Chat] Ignoring irrelevant conversation event');
+         // console.log('📬 [Chat] Ignoring irrelevant conversation event');
           return;
         }
       }
 
      // UPDATE STATE TRỰC TIẾP thay vì gọi loadConversations()
     if(payload.eventType === 'INSERT') {
+      //  KHÔNG check exists ở đây - chỉ check trong setState với prev
       // Fetch conversation với user info
       const { data: newConv } = await supabase
         .from('conversations')
@@ -300,11 +389,14 @@ const handleDeleteMessage = useCallback(async (messageId) => {
         .eq('id', payload.new.id)
         .single();
 
+      //console.log(`📬 [Chat #${instanceId}] INSERT fetched conversation:`, newConv?.id, newConv?.last_message_content);
+      
       if (newConv) {
         const otherUser = newConv.user1_id === user.id ? newConv.user2 : newConv.user1;
         const unreadCount = newConv.user1_id === user.id ? newConv.user1_unread : newConv.user2_unread;
 
         setConversations(prev => {
+          // Double-check trong setState (race condition prevention)
           const exists = prev.some(conv => conv.id === newConv.id);
           if (exists) return prev;
 
@@ -322,52 +414,59 @@ const handleDeleteMessage = useCallback(async (messageId) => {
     }
 
     if(payload.eventType === 'UPDATE') {
-      // Update existing conversation
-      const { data: updatedConv } = await supabase
-        .from('conversations')
-        .select(`
-          *,
-          user1: user1_id(id, name, image),
-          user2: user2_id(id, name, image)
-        `)
-        .eq('id', payload.new.id)
-        .single();
+      // USE PAYLOAD DATA DIRECTLY - Không fetch lại để tránh race condition
+      const updatedData = payload.new;
+      const oldData = payload.old;
+      // console.log(`📬 [Chat #${instanceId}] UPDATE received:`, updatedData.id, 'last_msg:', updatedData.last_message_content, 'unread:', updatedData.user1_unread, updatedData.user2_unread);
+      
+      setConversations(prev => {
+        const index = prev.findIndex(conv => conv.id === updatedData.id);
+        
+        // Nếu conversation chưa có trong list, bỏ qua (không fetch mới)
+        if (index === -1) {
+          console.log(`📬 [Chat #${instanceId}] Conversation not in list, ignoring UPDATE`);
+          return prev;
+        }
 
-      if (updatedConv) {
-        const otherUser = updatedConv.user1_id === user.id ? updatedConv.user2 : updatedConv.user1;
-        const unreadCount = updatedConv.user1_id === user.id ? updatedConv.user1_unread : updatedConv.user2_unread;
+        const existingConv = prev[index];
+        const newUnreadCount = updatedData.user1_id === user.id ? updatedData.user1_unread : updatedData.user2_unread;
+        const oldUnreadCount = existingConv.unreadCount || 0;
 
-        setConversations(prev => {
-          const index = prev.findIndex(conv => conv.id === updatedConv.id);
+        // ✅ CHỈ UPDATE totalUnread NẾU unread THỰC SỰ THAY ĐỔI so với STATE hiện tại
+        // Không dùng oldData từ payload vì có thể có race condition
+        if ((newUnreadCount || 0) !== oldUnreadCount) {
+          const delta = (newUnreadCount || 0) - oldUnreadCount;
+          // console.log(`📬 [Chat #${instanceId}] Unread changed from ${oldUnreadCount} to ${newUnreadCount}, delta: ${delta}`);
+          setTotalUnreadCount(prevTotal => Math.max(0, prevTotal + delta));
+        } 
+        // else {
+        //   console.log(`[Chat #${instanceId}] Unread unchanged: ${oldUnreadCount}`);
+        // }
 
-          if (index === -1) {
-            if (unreadCount && unreadCount > 0) {
-              setTotalUnreadCount(prevTotal => prevTotal + unreadCount);
-            }
+        // Merge updated data với existing conversation (giữ otherUser, chỉ update các field thay đổi)
+        const updatedConv = {
+          ...existingConv, // Giữ otherUser và các field khác
+          ...updatedData, // Override với data mới từ payload
+          otherUser: existingConv.otherUser, // Force giữ otherUser cũ (đã có full info)
+          unreadCount: newUnreadCount,
+        };
+        
+        //console.log(`📬 [Chat #${instanceId}] Updated conversation:`, updatedConv.id, 'last_msg:', updatedConv.last_message_content, 'unread:', updatedConv.unreadCount);
 
-            return [{
-              ...updatedConv,
-              otherUser,
-              unreadCount,
-            }, ...prev];
-          }
-
-          const oldUnread = prev[index].unreadCount || 0;
-
-          if ((unreadCount || 0) !== oldUnread) {
-            setTotalUnreadCount(prevTotal => Math.max(0, prevTotal - oldUnread + (unreadCount || 0)));
-          }
-
-          const next = [...prev];
-          next[index] = {
-            ...updatedConv,
-            otherUser,
-            unreadCount,
-          };
-
-          return next;
+        //  SORT: Move updated conversation to top if last_message_at changed
+        const next = [...prev];
+        next.splice(index, 1); // Remove from current position
+        next.unshift(updatedConv); // Add to top
+        
+        // Sort by last_message_at (newest first)
+        next.sort((a, b) => {
+          const timeA = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+          const timeB = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+          return timeB - timeA;
         });
-      }
+
+        return next;
+      });
     }
 
     if(payload.eventType === 'DELETE') {
@@ -380,7 +479,13 @@ const handleDeleteMessage = useCallback(async (messageId) => {
         return prev.filter(conv => conv.id !== payload.old.id);
       });
     }
-  },[user?.id]);
+  },[user?.id, instanceId]);
+
+  //  Use ref for handlers to avoid recreating channels
+  const handleConversationEventRef = useRef(handleConversationEvent);
+  useEffect(() => {
+    handleConversationEventRef.current = handleConversationEvent;
+  }, [handleConversationEvent]);
 
   /**
    * Setup conversations realtime channel
@@ -388,23 +493,31 @@ const handleDeleteMessage = useCallback(async (messageId) => {
   useEffect(() => {
     if(!user?.id) return;
 
-    console.log('[Chat] Setting up conversations channel');
+   // console.log(`💬 [Chat #${instanceId}] Setting up conversations channel`);
+
+    // Stable handler
+    const stableHandler = (payload) => {
+      if (handleConversationEventRef.current) {
+        handleConversationEventRef.current(payload);
+      }
+    };
 
     setupChannel({
       name: 'conversations',
       table: 'conversations',
       event: '*',
-      onChange: handleConversationEvent, //ios
-      onInsert: handleConversationEvent,
-      onUpdate: handleConversationEvent,
-      onDelete: handleConversationEvent,
+      onChange: stableHandler,
+      onInsert: stableHandler,
+      onUpdate: stableHandler,
+      onDelete: stableHandler,
     });
 
+    //  CLEANUP: Xóa instance nhưng giữ config
     return () => {
-      console.log('[Chat] Cleanup conversations channel');
+      console.log(`🧹 [Chat #${instanceId}] Cleaning up conversations channel (config preserved)`);
       cleanupChannel('conversations');
     };
-  },[user?.id, handleConversationEvent, setupChannel, cleanupChannel]);
+  },[user?.id, setupChannel, cleanupChannel, instanceId]);
 
   // ============================================================================
   // REALTIME - MESSAGES CHANNEL (Current conversation)
@@ -414,6 +527,7 @@ const handleDeleteMessage = useCallback(async (messageId) => {
    * Handle realtime events cho messages
    */
   const handleMessageEvent = useCallback(async (payload) => {
+    if (!isMountedRef.current) return;
     console.log('[Chat] Message event:', payload.eventType, payload.new?.id);
 
     if(payload.eventType === 'INSERT' && payload.new) {
@@ -459,48 +573,51 @@ const handleDeleteMessage = useCallback(async (messageId) => {
           // (Sẽ call từ ChatDetail screen)
         }
       }
-       // UPDATE conversations state TRỰC TIẾP (không gọi loadConversations)
-        let shouldIncrementUnread = false;
-
+       //  UPDATE conversations state - CHỈ UPDATE last_message, KHÔNG TOUCH unread
+        // Unread count được xử lý bởi conversation UPDATE event từ backend
         setConversations(prev => {
           const next = prev.map(conv => {
             if (conv.id === newMessage.conversation_id) {
-              const isOwnMessage = newMessage.sender_id === user?.id;
-              const alreadyLatest = conv.last_message_id === newMessage.id;
-
-              const nextUnread = isOwnMessage
-                ? conv.unreadCount
-                : alreadyLatest
-                  ? conv.unreadCount
-                  : (conv.unreadCount || 0) + 1;
-
-              if (!isOwnMessage && !alreadyLatest && newMessage.conversation_id !== currentConversationId) {
-                shouldIncrementUnread = true;
-              }
-
+              // Chỉ update last message info, GIỮ NGUYÊN unreadCount
               return {
                 ...conv,
                 last_message_id: newMessage.id,
                 last_message_at: newMessage.created_at,
                 last_message_content: newMessage.content,
-                unreadCount: nextUnread,
+                // unreadCount được update bởi conversation UPDATE event
               };
             }
             return conv;
           });
 
-          // If conversation not found trong danh sách, giữ nguyên list
+          // SORT: Sort conversations by last_message_at after update
+          next.sort((a, b) => {
+            const timeA = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+            const timeB = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+            return timeB - timeA;
+          });
+
           return next;
         });
-
-        if (shouldIncrementUnread) {
-          setTotalUnreadCount(prev => prev + 1);
-        }
     }
 
     if(payload.eventType === 'UPDATE' && payload.new) {
        // Update message (edit, mark as read, delete)
-       setMessages(prev => prev.map(msg => msg.id === payload.new.id ? {...msg, ...payload.new} : msg));  
+       setMessages(prev => prev.map(msg => msg.id === payload.new.id ? {...msg, ...payload.new} : msg));
+       
+       //  NẾU MESSAGE UPDATE LÀ LAST MESSAGE → update conversation
+       setConversations(prev => {
+         return prev.map(conv => {
+           if (conv.id === payload.new.conversation_id && conv.last_message_id === payload.new.id) {
+             return {
+               ...conv,
+               last_message_content: payload.new.content,
+               // Nếu message được edit, có thể update edited flag
+             };
+           }
+           return conv;
+         });
+       });
     }
 
     if(payload.eventType === 'DELETE' && payload.old) {
@@ -508,6 +625,12 @@ const handleDeleteMessage = useCallback(async (messageId) => {
       setMessages(prev => prev.filter(msg => msg.id !== payload.old.id));
     }
     },[currentConversationId, user?.id]);
+
+  // Use ref for message handler
+  const handleMessageEventRef = useRef(handleMessageEvent);
+  useEffect(() => {
+    handleMessageEventRef.current = handleMessageEvent;
+  }, [handleMessageEvent]);
 
   /**
    * Setup messages realtime channel cho current conversation
@@ -517,22 +640,29 @@ const handleDeleteMessage = useCallback(async (messageId) => {
 
     console.log('[Chat] Setting up messages channel:', currentConversationId);
 
+    // Stable handler
+    const stableHandler = (payload) => {
+      if (handleMessageEventRef.current) {
+        handleMessageEventRef.current(payload);
+      }
+    };
+
     setupChannel({
       name: `messages_${currentConversationId}`,
       table: 'messages',
       event: '*',
       filter: `conversation_id=eq.${currentConversationId}`,
-      onChange: handleMessageEvent, // iOS
-      onInsert: handleMessageEvent, // Android
-      onUpdate: handleMessageEvent,
-      onDelete: handleMessageEvent,
+      onChange: stableHandler,
+      onInsert: stableHandler,
+      onUpdate: stableHandler,
+      onDelete: stableHandler,
     });
 
     return () => {
       console.log('[Chat] Cleanup messages channel');
       cleanupChannel(`messages_${currentConversationId}`);
     };
-  },[user?.id, currentConversationId, handleMessageEvent, setupChannel, cleanupChannel]);
+  },[user?.id, currentConversationId, setupChannel, cleanupChannel]);
 
   // ============================================================================
   // REALTIME - TYPING STATUS CHANNEL
@@ -541,7 +671,11 @@ const handleDeleteMessage = useCallback(async (messageId) => {
   /**
    * Handle typing status events
    */
+  // Store typing timeouts để cleanup
+  const typingTimeoutsRef = useRef({});
+
   const handleTypingEvent = useCallback((payload) => {
+    if (!isMountedRef.current) return;
     if(payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
       const {conversation_id, user_id, is_typing} = payload.new;
 
@@ -571,7 +705,15 @@ const handleDeleteMessage = useCallback(async (messageId) => {
       });
 
       if(is_typing) {
-        setTimeout(() => {
+        // ✅ Clear old timeout
+        const timeoutKey = `${conversation_id}_${user_id}`;
+        if (typingTimeoutsRef.current[timeoutKey]) {
+          clearTimeout(typingTimeoutsRef.current[timeoutKey]);
+        }
+
+        // ✅ Set new timeout và store reference
+        typingTimeoutsRef.current[timeoutKey] = setTimeout(() => {
+          if (!isMountedRef.current) return;
           setTypingUsers(prev => {
             const convTyping = prev[conversation_id] || {};
             const { [user_id]: removed, ...rest} = convTyping;
@@ -580,10 +722,17 @@ const handleDeleteMessage = useCallback(async (messageId) => {
               [conversation_id]: rest,
             };
           });
+          delete typingTimeoutsRef.current[timeoutKey];
         }, 5000);
       }
     }
   },[user?.id]);
+
+  // ✅ Use ref for typing handler
+  const handleTypingEventRef = useRef(handleTypingEvent);
+  useEffect(() => {
+    handleTypingEventRef.current = handleTypingEvent;
+  }, [handleTypingEvent]);
 
   /**
    * Setup typing status channel
@@ -591,22 +740,28 @@ const handleDeleteMessage = useCallback(async (messageId) => {
   useEffect(() => {
     if (!user?.id) return;
 
-    console.log('[Chat] Setting up typing status channel');
+    // Stable handler
+    const stableHandler = (payload) => {
+      if (handleTypingEventRef.current) {
+        handleTypingEventRef.current(payload);
+      }
+    };
 
     setupChannel({
       name: 'typing_status',
       table: 'typing_status',
       event: '*',
-      onChange: handleTypingEvent, // iOS
-      onInsert: handleTypingEvent, // Android
-      onUpdate: handleTypingEvent,
+      onChange: stableHandler,
+      onInsert: stableHandler,
+      onUpdate: stableHandler,
     });
 
+    //  CLEANUP: Xóa instance nhưng giữ config
     return () => {
-      console.log('[Chat] Cleanup typing status channel');
+      console.log('🧹 [Chat] Cleaning up typing status channel (config preserved)');
       cleanupChannel('typing_status');
     };
-  }, [user?.id, handleTypingEvent, setupChannel, cleanupChannel]);
+  }, [user?.id, setupChannel, cleanupChannel]);
 
   // ============================================================================
   // INITIAL LOAD

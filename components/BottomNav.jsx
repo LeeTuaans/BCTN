@@ -1,37 +1,82 @@
 import { usePathname, useRouter } from 'expo-router'
-import React from 'react'
+import React, { useCallback, useEffect, useRef } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { homeHandlers } from '../app/(main)/home'
 import Icon from '../assets/icons'
 import { theme } from '../constants/theme'
 import { useNotifications } from '../contexts/NotificationsContext'
-import { hp } from '../helpers/common'
+import { hp, throttle } from '../helpers/common'
 import Badge from './Badge'
 
 const BottomNav = () => {
   const router = useRouter()
   const pathname = usePathname();
   const {unreadCount} = useNotifications();
+  const isMountedRef = useRef(true);
+  
+  // Cleanup on unmount
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Safe navigation helper
+  const safeNavigate = useCallback((path) => {
+    if (!isMountedRef.current) {
+      console.warn(`[BottomNav] Unmounted, skip to ${path}`);
+      return;
+    }
+    
+    if (!router || typeof router.push !== 'function') {
+      console.error('[BottomNav] Router unavailable');
+      return;
+    }
+    
+    try {
+      router.push(path);
+    } catch (error) {
+      console.error(`[BottomNav] Navigation error:`, error);
+    }
+  }, [router]);
 
   // ✅ Handle home button press
-  const handleHomeButtonPress = () => {
+  const handleHomeButtonPress = useCallback(() => {
+    if (!isMountedRef.current) return;
+    
     if (pathname === '/home') {
       // Already on home → scroll to top + refresh
       if (homeHandlers.handleHomePress) {
         homeHandlers.handleHomePress();
       }
     } else {
-      // Not on home → navigate
-      router.push('/home');
+      // Navigate to home
+      safeNavigate('/home');
     }
-  };
+  }, [pathname, safeNavigate]);
+
+  // Throttled navigation functions
+  const throttledHomeNav = useRef(null);
+  const throttledNotificationNav = useRef(null);
+  const throttledNewPostNav = useRef(null);
+  const throttledForumNav = useRef(null);
+  const throttledMenuNav = useRef(null);
+
+  useEffect(() => {
+    throttledHomeNav.current = throttle(handleHomeButtonPress, 500);
+    throttledNotificationNav.current = throttle(() => safeNavigate('/notifications'), 500);
+    throttledNewPostNav.current = throttle(() => safeNavigate('/newPost'), 500);
+    throttledForumNav.current = throttle(() => safeNavigate('/forumHome'), 500);
+    throttledMenuNav.current = throttle(() => safeNavigate('/menu'), 500);
+  }, [handleHomeButtonPress, safeNavigate]);
 
   return (
     <View style={styles.bottomNav}>
       {/* Tab 1: Home */}
       <Pressable
         style={styles.tabItem}
-        onPress={handleHomeButtonPress}
+        onPress={() => throttledHomeNav.current?.()}
       >
         <Icon
           name="home"
@@ -44,22 +89,23 @@ const BottomNav = () => {
       {/* Tab 2: Notifications */}
       <Pressable
         style={styles.tabItem}
-        onPress={() => router.push('/notifications')}
+        onPress={() => throttledNotificationNav.current?.()}
       >
-        <Icon
-          name="notification"
-          size={hp(3.2)}
-          strokeWidth={pathname === '/notifications' ? 3.5 : 2}
-          color={pathname === '/notifications' ? theme.colors.textDark : theme.colors.text}
-        />
-        {/* <Badge count={unreadCount} /> */}
-        <Badge count={unreadCount} style={styles.badge} />
+        <View style={styles.iconWrapper}>
+          <Icon
+            name="notification"
+            size={hp(3.2)}
+            strokeWidth={pathname === '/notifications' ? 3.5 : 2}
+            color={pathname === '/notifications' ? theme.colors.textDark : theme.colors.text}
+          />
+          <Badge count={unreadCount} style={styles.badge} />
+        </View>
       </Pressable>
 
       {/* Tab 3: New Post */}
       <Pressable
         style={styles.tabItem}
-        onPress={() => router.push('/newPost')}
+        onPress={() => throttledNewPostNav.current?.()}
       >
         <Icon
           name="plus"
@@ -72,18 +118,18 @@ const BottomNav = () => {
       {/* Tab 4: group */}
       <Pressable
         style={styles.tabItem}
-        onPress={() => router.push('/profile')}
+        onPress={() => throttledForumNav.current?.()}
       >
         <Icon
           name="group"
           size={hp(3.2)}
-          strokeWidth={pathname === '/profile' ? 3.5 : 2}
-          color={pathname === '/profile' ? theme.colors.textDark : theme.colors.text}
+          strokeWidth={pathname === '/forumHome' ? 3.5 : 2}
+          color={pathname === '/forumHome' ? theme.colors.textDark : theme.colors.text}
         />
       </Pressable>
       <Pressable
         style={styles.tabItem}
-        onPress={() => router.push('/menu')}
+        onPress={() => throttledMenuNav.current?.()}
       >
         <Icon
           name="menu"
@@ -129,10 +175,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: hp(1),
     minWidth: hp(8),
   },
+  iconWrapper: {
+    position: 'relative',
+  },
   badge: {
     position: 'absolute',
-    top: -4,
-    right: -8,
-    zIndex: 10,
+    top: -5,
+    right: -10,
   },
 })

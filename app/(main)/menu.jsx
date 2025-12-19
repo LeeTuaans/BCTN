@@ -1,5 +1,4 @@
 import { useRouter } from 'expo-router';
-import React from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Icon from '../../assets/icons';
 import Avatar from '../../components/Avatar';
@@ -56,13 +55,7 @@ const Menu = () => {
     router.push(route);
   };
 
-  /**
-   * Show coming soon alert
-   */
-  const showComingSoon = (feature) => {
-    Alert.alert('Sắp ra mắt', `Tính năng ${feature} đang được phát triển`);
-  };
-
+ 
   return (
     <ScreenWrapper bg="white">
       <View style={styles.container}>
@@ -88,7 +81,7 @@ const Menu = () => {
               <Text style={styles.userEmail}>{user?.email}</Text>
             </View>
             <Icon 
-              name="arrowLeft" 
+              name="arrowRight" 
               size={hp(2.5)} 
               color={theme.colors.textLight} 
               strokeWidth={2.5}
@@ -103,10 +96,18 @@ const Menu = () => {
             <Text style={styles.sectionTitle}>Lối tắt</Text>
             
             <MenuItem
-              icon="menu"
+              icon="user"
               title="Bạn bè"
               onPress={() => navigateTo('/friendsList')}
             />
+
+            <MenuItem
+              icon="users"
+              title="Lời mời kết bạn"
+              subtitle="Xem và quản lý lời mời"
+              onPress={() => navigateTo('/friendRequests')}
+            />
+            
           </View>
 
           {/* Divider */}
@@ -117,26 +118,25 @@ const Menu = () => {
             <Text style={styles.sectionTitle}>Cộng đồng</Text>
             
             <MenuItem
-              icon="menu"
+              icon="group"
               title="Diễn đàn"
               subtitle="Thảo luận học tập"
-              onPress={() => showComingSoon('Diễn đàn')}
-              isPlaceholder
+              onPress={() => navigateTo('/forumHome')}
             />
+          </View>
+
+          {/* Divider */}
+          <View style={styles.divider} />
+
+          {/* Account Settings Section */}
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Cài đặt tài khoản</Text>
             
             <MenuItem
-              icon="menu"
-              title="Nhóm"
-              subtitle="Nhóm học tập, CLB"
-              onPress={() => showComingSoon('Nhóm')}
-              isPlaceholder
-            />
-            {/* Test friend  */}
-            <MenuItem
-              icon="search"
-              title="🧪 All Users (Test)"
-              subtitle="Test friend system"
-              onPress={() => navigateTo('/allUsers')}
+              icon="lock"
+              title="Đổi mật khẩu"
+              subtitle="Cập nhật mật khẩu của bạn"
+              onPress={() => navigateTo('/changePassword')}
             />
           </View>
 
@@ -195,7 +195,7 @@ const MenuItem = ({ icon, title, subtitle, onPress, isPlaceholder = false }) => 
         </View>
       </View>
       <Icon 
-        name="arrowLeft" 
+        name="arrowRight" 
         size={hp(2.5)} 
         color={theme.colors.textLight} 
         strokeWidth={2}

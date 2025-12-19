@@ -1,5 +1,4 @@
 import { useRouter } from "expo-router";
-import React from "react";
 import { StyleSheet, Text } from "react-native";
 import { theme } from "../constants/theme";
 
@@ -8,22 +7,29 @@ const MentionText = ({ text, style, mentionedUsers = [] }) => {
 
   if (!text) return null;
 
-  const mentionRegex = /@(\w+)/g;
+  const mentionRegex =
+  /@([^@\u200b]+)\u200b|@([\w\u00C0-\u024F\u1E00-\u1EFF]+)/g;
   const parts = [];
   let lastIndex = 0;
   let match;
 
   while ((match = mentionRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
+  if (match.index > lastIndex) {
+    // Đoạn text thường, bỏ mọi ZWSP cho sạch
+    const plainText = text
+      .substring(lastIndex, match.index)
+      .replace(/\u200b/g, "");
+    if (plainText) {
       parts.push({
         type: "text",
-        content: text.substring(lastIndex, match.index),
+        content: plainText,
       });
     }
+  }
 
-    //Add mention
-    const username = match[1];
-    const user = mentionedUsers.find((u) => u.name === username);
+    // match[1] = style mới (tới ZWSP), match[2] = style cũ (1 từ)
+  const username = (match[1] || match[2] || "").trim();
+  const user = mentionedUsers.find((u) => u.name === username);
 
     parts.push({
       type: "mention",
@@ -31,14 +37,18 @@ const MentionText = ({ text, style, mentionedUsers = [] }) => {
       userId: user?.id,
     });
 
-    lastIndex = match.index + match[0].length;
+    // lastIndex nhảy tới cuối match (bao gồm @Tên + ZWSP nếu có)
+    lastIndex = mentionRegex.lastIndex;
   }
 
   if (lastIndex < text.length) {
+  const plainText = text.substring(lastIndex).replace(/\u200b/g, "");
+  if (plainText) {
     parts.push({
       type: "text",
-      content: text.substring(lastIndex),
+      content: plainText,
     });
+    }
   }
 
   const handleMentionPress = (userId) => {
@@ -78,5 +88,6 @@ const styles = StyleSheet.create({
   mention: {
     color: theme.colors.primary,
     fontWeight: "600",
+    // textDecorationLine: "underline",
   },
 });

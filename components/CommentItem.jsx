@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Animated,
@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import Icon from "../assets/icons";
 import { theme } from "../constants/theme";
+import { useReport } from "../contexts/ReportContext";
 import { hp } from "../helpers/common";
 import {
   extractMentionedUserIds,
@@ -40,16 +41,18 @@ const CommentItem = ({
   parentCommentId = null, // id của cmt cha
   onReplyPress = () => {}, // callback khi click Reply button
 }) => {
+  const REPLIES_INITIAL_BATCH = 3;
+  const REPLIES_LOAD_STEP = 10;
   const [liked, setLiked] = useState(false);
   const [likesCount, setLikesCount] = useState(item?.likes?.length || 0);
   const [replies, setReplies] = useState(item?.replies || []); // danh sách reply của cmt.
-  const [showAllReplies, setShowAllReplies] = useState(false);
+  const [visibleRepliesCount, setVisibleRepliesCount] = useState(REPLIES_INITIAL_BATCH);
   const createdAt = frommatTime(item?.created_at);
-  const [showReplies, setShowReplies] = useState(false); // Mặc định ẩn cmt reply
 
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(item?.text || "");
+  const { openReport } = useReport();
 
   // Mentions support
   const [mentionedUsers, setMentionedUsers] = useState([]);
@@ -58,8 +61,9 @@ const CommentItem = ({
   const slideAnim = useRef(new Animated.Value(50)).current;
   const router = useRouter();
 
-  const REPLIES_LIMIT = 3;
   const isOwner = currentUser?.id === item?.userId;
+  const canDeleteComment = canDelete || isOwner;
+  const canReport = currentUser?.id && currentUser?.id !== item?.userId;
 
   // Load mentioned users
   useEffect(() => {
@@ -82,11 +86,12 @@ const CommentItem = ({
     setLiked(isLikedByCurrentUser);
     setLikesCount(item?.likes?.length || 0);
 
-    // sắp xếp comment reply theo thời gian mới nhất
+    // Reply hiển thị theo thứ tự cuộc hội thoại
     const sortedReplies = [...(item?.replies || [])].sort(
-      (a, b) => new Date(b.created_at) - new Date(a.created_at)
+      (a, b) => new Date(a.created_at) - new Date(b.created_at)
     );
     setReplies(sortedReplies);
+    setVisibleRepliesCount(REPLIES_INITIAL_BATCH);
   }, [item?.likes, item?.replies, currentUser?.id]);
 
   // Animation effect
@@ -109,7 +114,7 @@ const CommentItem = ({
       scaleAnim.setValue(0);
       slideAnim.setValue(50);
     }
-  }, [showContextMenu]);
+  }, [showContextMenu, scaleAnim, slideAnim]);
 
   const onLike = async () => {
     // Ngăn chặn like reply tạm thời (tmp-)
@@ -145,9 +150,8 @@ const CommentItem = ({
 
   // long press handler
   const handleLongPress = () => {
-    if (isOwner) {
-      setShowContextMenu(true);
-    }
+    if (!currentUser?.id) return;
+    setShowContextMenu(true);
   };
 
   // context menu handlers
@@ -158,6 +162,7 @@ const CommentItem = ({
   };
 
   const handleEdit = () => {
+    if (!isOwner) return;
     setShowContextMenu(false);
     setIsEditing(true);
     setEditText(item?.text || "");
@@ -186,12 +191,28 @@ const CommentItem = ({
     setEditText(item?.text || "");
   };
 
-  // ktra xem có thay đổi nội dung kh
-  const hasChanges = editText.trim() !== item?.text?.trim();
-  const canSave = editText.trim().length > 0 && hasChanges;
+  const visibleReplies = replies.slice(0, visibleRepliesCount);
+  const hasMoreReplies = replies.length > visibleRepliesCount;
+  const repliesRemaining = Math.max(replies.length - visibleRepliesCount, 0);
+  // const canCollapseReplies =
+  //   visibleRepliesCount > REPLIES_INITIAL_BATCH &&
+  //   replies.length > REPLIES_INITIAL_BATCH;
+  const canCollapseReplies =
+    replies.length > REPLIES_INITIAL_BATCH && // Có nhiều hơn 5 replies
+    !hasMoreReplies; // Đã xem hết (không còn nút "Xem thêm")
+  const shouldRenderReplies = !isReply && replies.length > 0;
+
+  const handleLoadMoreReplies = () => {
+    setVisibleRepliesCount((prev) => prev + REPLIES_LOAD_STEP);
+  };
+
+  const handleCollapseReplies = () => {
+    setVisibleRepliesCount(REPLIES_INITIAL_BATCH);
+  };
 
   // remove comment
   const handleDeleteFromMenu = () => {
+    if (!canDeleteComment) return;
     setShowContextMenu(false);
     Alert.alert("Xác nhận xóa", "Bạn có chắc chắn muốn xóa bình luận này?", [
       {
@@ -215,18 +236,28 @@ const CommentItem = ({
     ]);
   };
 
+  const handleReport = () => {
+    if (!canReport || !item?.id) return;
+    setShowContextMenu(false);
+    openReport({
+      contentType: "comment",
+      contentId: item.id,
+      targetLabel: isReply ? "phản hồi" : "bình luận",
+      metadata: {
+        subtitle: item?.user?.name ? `Bởi ${item.user.name}` : undefined,
+        preview: item?.text?.slice(0, 160),
+      },
+    });
+  };
+
   const handleAuthorClick = () => {
-    if (item.userId === currentUser.id) {
+    if (!item?.userId) return;
+    if (currentUser?.id && item.userId === currentUser.id) {
       router.push("/profile");
     } else {
       router.push(`/userProfile?userId=${item.userId}`);
     }
   };
-
-  const displayedReplies = showAllReplies
-    ? replies
-    : replies.slice(0, REPLIES_LIMIT);
-  const hasMoreReplies = replies.length > REPLIES_LIMIT;
 
   return (
     <>
@@ -235,16 +266,18 @@ const CommentItem = ({
         onLongPress={handleLongPress}
         delayLongPress={500}
       >
-        <View style={[styles.container, isReply && styles.replyContainer]}>
-          {isReply && (
-            <>
-              <View style={styles.replyLine} />
-              <View style={styles.curveLine} />
-            </>
-          )}
-
+        <View
+          style={[
+            styles.container,
+            isReply ? styles.replyContainer : styles.commentContainer,
+          ]}
+        >
           <TouchableOpacity onPress={handleAuthorClick}>
-            <Avatar uri={item?.user?.image} style={styles.avatar} />
+            <Avatar
+              uri={item?.user?.image}
+              size={isReply ? hp(3.6) : hp(3.2)}
+              style={isReply ? styles.replyAvatar : styles.avatar}
+            />
           </TouchableOpacity>
 
           <View style={styles.content}>
@@ -292,7 +325,12 @@ const CommentItem = ({
 
             {!isEditing && (
               <>
-                <View style={styles.actionRow}>
+                <View
+                  style={[
+                    styles.actionRow,
+                    isReply ? styles.replyActions : styles.commentActions,
+                  ]}
+                >
                 <TouchableOpacity onPress={() => onReplyPress(item, isReply)}>
                     <Text style={styles.replyText}>Trả lời</Text>
                   </TouchableOpacity>
@@ -309,27 +347,9 @@ const CommentItem = ({
                     <Text style={styles.likeCount}>{likesCount}</Text>
                   </TouchableOpacity>
                 </View>
-
-                {!showReplies && item?.replies?.length > 0 && (
-                  <TouchableOpacity
-                    onPress={() => setShowReplies(true)}
-                    style={{ marginTop: 8, marginLeft: 4 }}
-                  >
-                    <Text
-                      style={{
-                        color: theme.colors.textLight,
-                        fontSize: 13,
-                        fontWeight: "500",
-                      }}
-                    >
-                      Xem trả lời
-                    </Text>
-                  </TouchableOpacity>
-                )}
-
-                {showReplies && replies?.length > 0 && (
-                  <View style={{ margin: 8, gap: 8 }}>
-                    {displayedReplies.map((r) => (
+                {shouldRenderReplies && (
+                  <View style={styles.repliesWrapper}>
+                    {visibleReplies.map((r) => (
                       <CommentItem
                         key={`${r.id}`}
                         item={r}
@@ -337,37 +357,39 @@ const CommentItem = ({
                         isReply={true}
                         parentCommentId={isReply ? parentCommentId : item?.id}
                         onReplyPress={onReplyPress}
-                        canDelete={currentUser.id === r.userId}
+                        canDelete={currentUser?.id === r.userId}
                       />
                     ))}
-                    {!showAllReplies && hasMoreReplies && (
+
+                    {hasMoreReplies && (
                       <TouchableOpacity
-                        onPress={() => setShowAllReplies(true)}
-                        style={{ marginTop: 4 }}
+                        style={styles.moreRepliesButton}
+                        onPress={handleLoadMoreReplies}
                       >
-                        <Text
-                          style={{
-                            color: theme.colors.textLight,
-                            fontSize: 13,
-                          }}
-                        >
-                          Xem thêm {replies.length - REPLIES_LIMIT} trả lời
+                        <Icon
+                          name="arrowDown"
+                          size={hp(2)}
+                          color="#5d6167ff"
+                        />
+                        <Text style={styles.moreRepliesText}>
+                          Xem thêm {repliesRemaining} phản hồi
                         </Text>
                       </TouchableOpacity>
                     )}
-                    <TouchableOpacity
-                      onPress={() => {
-                        setShowReplies(false);
-                        setShowAllReplies(false);
-                      }}
-                      style={{ marginTop: 4 }}
-                    >
-                      <Text
-                        style={{ color: theme.colors.textLight, fontSize: 13 }}
+
+                    {!hasMoreReplies && canCollapseReplies && (
+                      <TouchableOpacity
+                        style={styles.moreRepliesButton}
+                        onPress={handleCollapseReplies}
                       >
-                        Ẩn bớt
-                      </Text>
-                    </TouchableOpacity>
+                        <Icon
+                          name="arrowUp"
+                          size={hp(2)}
+                          color="#5d6167ff"
+                        />
+                        <Text style={styles.moreRepliesText}>Ẩn bớt phản hồi</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 )}
               </>
@@ -387,6 +409,10 @@ const CommentItem = ({
         onEdit={handleEdit}
         onDelete={handleDeleteFromMenu}
         onReply={handleReplyFromMenu}
+        onReport={canReport ? handleReport : undefined}
+        canEdit={isOwner}
+        canDelete={canDeleteComment}
+        canReply={true}
       />
     </>
   );
@@ -394,7 +420,6 @@ const CommentItem = ({
 
 export default CommentItem;
 
-const LEFT_OFFSET = 20;
 const styles = StyleSheet.create({
   container: {
     flexDirection: "row",
@@ -403,38 +428,18 @@ const styles = StyleSheet.create({
     paddingRight: 10,
     position: "relative",
   },
+  commentContainer: {
+    paddingHorizontal: 0,
+  },
   replyContainer: {
-    marginLeft: hp(1),
-    marginTop: 8,
-  },
-  replyLine: {
-    position: "absolute",
-    left: LEFT_OFFSET,
-    top: 8,
-    bottom: 8,
-    width: 0,
-    borderLeftWidth: 1.2,
-    borderColor: "#d6d6d6",
-  },
-  curveLine: {
-    position: "absolute",
-    left: LEFT_OFFSET - 6,
-    top: 8,
-    width: 18,
-    height: 18,
-    borderLeftWidth: 1.2,
-    borderBottomWidth: 1.2,
-    borderColor: "#d6d6d6",
-    borderBottomLeftRadius: 8,
-    backgroundColor: "transparent",
-    transform: [{ translateY: -2 }],
+    marginVertical: 4,
+    paddingRight: 0,
   },
   avatar: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    marginRight: 8,
-    zIndex: 2,
+    marginRight: 12,
+  },
+  replyAvatar: {
+    marginRight: 10,
   },
   content: {
     flex: 1,
@@ -462,11 +467,19 @@ const styles = StyleSheet.create({
   actionRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 14,
+    gap: 16,
+    marginTop: 4,
+  },
+  commentActions: {
+    marginLeft: 0,
+  },
+  replyActions: {
+    marginLeft: 0,
   },
   replyText: {
-    color: "#888",
+    color: "#6B7280",
     fontSize: 13,
+    fontWeight: "500",
   },
   likeButton: {
     flexDirection: "row",
@@ -513,5 +526,24 @@ const styles = StyleSheet.create({
     color: "white",
     fontSize: 14,
     fontWeight: "600",
+  },
+  repliesWrapper: {
+    marginTop: 12,
+    marginLeft: 30,
+    paddingLeft: 12,
+    borderLeftWidth: 2,
+    borderLeftColor: "#E5E7EB",
+    gap: 8,
+  },
+  moreRepliesButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 6,
+  },
+  moreRepliesText: {
+    fontSize: 13,
+    color: "#5d6167ff",
+    fontWeight: "500",
   },
 });

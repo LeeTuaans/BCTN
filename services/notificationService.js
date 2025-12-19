@@ -120,6 +120,25 @@ export const deleteNotification = async (notificationId) => {
   }
 };
 
+export const deleteAllNotifications = async (userId) => {
+  try {
+    const {error} = await supabase
+      .from('notifications')
+      .delete()
+      .eq('receiverId', userId);
+
+    if(error) {
+      console.log('deleteAllNotifications error:', error);
+      return { success: false, msg: error.message };
+    }
+
+    return { success: true };
+  } catch (error) {
+    console.log('deleteAllNotifications error:', error);
+    return { success: false, msg: error.message };
+  }
+};
+
 export const createMentionNotifications = async (senderId, mentionedUserIds, commentId, postId) => {
   try {
     if(!mentionedUserIds || mentionedUserIds.length === 0) {

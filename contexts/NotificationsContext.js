@@ -1,245 +1,107 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { AppState, Platform } from 'react-native';
-import { supabase } from "../lib/supabase";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { fetchNotifications, getUnreadCount } from "../services/notificationService";
-import { setupNetworkListener } from '../utils/networkHelper';
 import { useAuth } from "./AuthContext";
+import { useRealtime } from "./RealtimeContext";
 
 const NotificationsContext = createContext();
 
 export const NotificationsProvider = ({ children }) => {
-  const {user} = useAuth();
+  const { user } = useAuth();
+  const { setupChannel, cleanupChannel } = useRealtime();
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const channelRef = useRef(null);
-  const reconnectTimeoutRef = useRef(null);
 
-  // Load notifications
-  const loadNotifications = async () => {
+  const loadNotifications = useCallback(async () => {
     if (!user?.id) return;
     setLoading(true);
     const res = await fetchNotifications(user.id);
-    if(res.success) {
-      setNotifications(res.data || []);
+    if (res.success) {
+      const rows = res.data || [];
+      // console.log('[Notifications] fetched rows:', rows.length);
+      setNotifications(rows);
     }
     setLoading(false);
-  };
+  }, [user?.id]);
 
-  const loadUnreadCount = async () => {
+  const loadUnreadCount = useCallback(async () => {
     if (!user?.id) return;
     const res = await getUnreadCount(user.id);
-    if(res.success) {
+    if (res.success) {
       setUnreadCount(res.data || 0);
     }
-  };
+  }, [user?.id]);
 
-  // Cleanup function
-  const cleanupChannel = () => {
-    if (channelRef.current) {
-      console.log('Cleaning up old channel...');
-      supabase.removeChannel(channelRef.current);
-      channelRef.current = null;
-    }
-    if (reconnectTimeoutRef.current) {
-      clearTimeout(reconnectTimeoutRef.current);
-      reconnectTimeoutRef.current = null;
-    }
-  };
-
-  // Setup channel with better error handling
-  const setupChannel = () => {
-    if (!user?.id) return;
+  // Handle notification events - Optimistic update to avoid full reload
+  const handleNotificationEvent = useCallback(async (payload) => {
+    console.log('[Notifications] Event:', payload.eventType);
     
-    // Clean up any existing channel first
-    cleanupChannel();
+    if (payload.eventType === 'INSERT' && payload.new) {
+      // Optimistic insert - add to list immediately
+      setNotifications(prev => [payload.new, ...prev]);
+      setUnreadCount(prev => prev + 1);
+    } else if (payload.eventType === 'UPDATE' && payload.new) {
+      // Optimistic update - update in list
+      setNotifications(prev => 
+        prev.map(n => n.id === payload.new.id ? { ...n, ...payload.new } : n)
+      );
+      // Recalculate unread if isRead changed
+      if (payload.old?.isRead !== payload.new?.isRead) {
+        const delta = payload.new.isRead ? -1 : 1;
+        setUnreadCount(prev => Math.max(0, prev + delta));
+      }
+    } else if (payload.eventType === 'DELETE' && payload.old) {
+      // Optimistic delete - remove from list
+      setNotifications(prev => prev.filter(n => n.id !== payload.old.id));
+      if (!payload.old.isRead) {
+        setUnreadCount(prev => Math.max(0, prev - 1));
+      }
+    }
+  }, []);
 
-    console.log('Setting up notification channel...');
+  // ✅ Use ref for handler to avoid recreating channel
+  const handleNotificationEventRef = useRef(handleNotificationEvent);
+  useEffect(() => {
+    handleNotificationEventRef.current = handleNotificationEvent;
+  }, [handleNotificationEvent]);
 
-    const channel = supabase
-      .channel(`notifications_${user.id}_${Date.now()}`) // Unique channel name
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'notifications',
-          filter: `receiverId=eq.${user.id}`,
-        },
-        async (payload) => {
-          console.log('📨 [Notifications] New notification received:', payload);
-          console.log('📱 Platform:', Platform.OS);
-          
-          // For iOS, always refresh full list
-          if (Platform.OS === 'ios') {
-            console.log('🍎 iOS: Refreshing full list...');
-            await loadNotifications();
-            await loadUnreadCount();
-          } else {
-            console.log('🤖 Android: Fetching new notification details...');
-            const {data, error} = await supabase
-              .from('notifications')
-              .select(`
-                *,
-                sender:senderId(id, name, image)
-              `)
-              .eq('id', payload.new.id)
-              .single();
-
-            if (!error && data) {
-              console.log('✅ [Notifications] Adding new notification to list:', data);
-              setNotifications((prev) => {
-                // Check duplicate
-                const exists = prev.some(n => n.id === data.id);
-                if (exists) {
-                  console.log('⚠️ [Notifications] Duplicate detected, skipping');
-                  return prev;
-                }
-                return [data, ...prev];
-              });
-              setUnreadCount((prev) => prev + 1);
-            } else {
-              console.log('❌ [Notifications] Error fetching notification:', error);
-              // Fallback: Refresh full list
-              console.log('🔄 [Notifications] Fallback: Refreshing full list...');
-              await loadNotifications();
-              await loadUnreadCount();
-            }
-          }
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'notifications',
-          filter: `receiverId=eq.${user.id}`,
-        },
-        (payload) => {
-          console.log('Notification updated:', payload);
-          setNotifications((prev) =>
-            prev.map((notif) =>
-              notif.id === payload.new.id ? { ...notif, ...payload.new } : notif
-            )
-          );
-          loadUnreadCount();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'DELETE',
-          schema: 'public',
-          table: 'notifications',
-          filter: `receiverId=eq.${user.id}`,
-        },
-        (payload) => {
-          console.log('Notification deleted:', payload);
-          setNotifications((prev) =>
-            prev.filter((notif) => notif.id !== payload.old.id)
-          );
-          loadUnreadCount();
-        }
-      )
-      .subscribe((status, error) => {
-        console.log('Channel status:', status);
-        if (error) console.log('Channel error:', error);
-        
-        // Handle errors and reconnect
-        if (status === 'CHANNEL_ERROR') {
-          console.log('Channel error detected, will reconnect...');
-          
-          // Clear current channel
-          if (channelRef.current) {
-            supabase.removeChannel(channelRef.current);
-            channelRef.current = null;
-          }
-          
-          // Reconnect after delay
-          reconnectTimeoutRef.current = setTimeout(() => {
-            console.log('Attempting to reconnect...');
-            setupChannel();
-          }, 2000);
-        } else if (status === 'SUBSCRIBED') {
-          console.log('Successfully subscribed to notifications');
-        }
-      });
-
-    channelRef.current = channel;
-    return channel;
-  };
-
-  // Initial load
   useEffect(() => {
     if (user?.id) {
       loadNotifications();
       loadUnreadCount();
     }
-  }, [user?.id]);
+  }, [user?.id, loadNotifications, loadUnreadCount]);
 
-  // Setup realtime subscription
+  // Setup realtime channel for notifications
   useEffect(() => {
     if (!user?.id) return;
-    
-    setupChannel();
-    
-    return () => {
-      cleanupChannel();
-    };
-  }, [user?.id]);
 
-  // iOS specific: Handle app state changes
-  useEffect(() => {
-    if (Platform.OS !== 'ios' || !user?.id) return;
+    console.log('📬 [Notifications] Setting up realtime channel');
 
-    const subscription = AppState.addEventListener('change', (nextAppState) => {
-      console.log('App state changed to:', nextAppState);
-      
-      if (nextAppState === 'active') {
-        // App came to foreground
-        console.log(' App active, refreshing data and reconnecting...');
-        
-        // Force reconnect channel
-        setupChannel();
-        
-        // Refresh data
-        loadNotifications();
-        loadUnreadCount();
-      } else if (nextAppState === 'background') {
-        // App went to background
-        console.log('App backgrounded, cleaning up channel...');
-        cleanupChannel();
+    // Stable handler - sử dụng ref
+    const stableHandler = (payload) => {
+      if (handleNotificationEventRef.current) {
+        handleNotificationEventRef.current(payload);
       }
+    };
+
+    setupChannel({
+      name: 'notifications',
+      table: 'notifications',
+      event: '*',
+      filter: `receiverId=eq.${user.id}`,
+      onChange: stableHandler,
+      onInsert: stableHandler,
+      onUpdate: stableHandler,
+      onDelete: stableHandler,
     });
 
-    return () => subscription?.remove();
-  }, [user?.id]);
-
-  // iOS fallback: Periodic refresh
-  useEffect(() => {
-    if (Platform.OS !== 'ios' || !user?.id) return;
-
-    console.log('Starting iOS periodic refresh...');
-    const interval = setInterval(() => {
-      loadUnreadCount(); // Light refresh
-    }, 10000); // Every 10 seconds
-
-    return () => clearInterval(interval);
-  }, [user?.id]);
-
-  useEffect(() => {
-    if (Platform.OS === 'ios' && user?.id) {
-      const unsubscribe = setupNetworkListener(() => {
-        console.log('Network reconnected, reestablishing channel...');
-        setupChannel();
-        loadNotifications();
-        loadUnreadCount();
-      });
-      
-      return () => unsubscribe();
-    }
-  }, [user?.id]);
+    // ✅ CLEANUP: Xóa instance nhưng giữ config
+    return () => {
+      console.log('🧹 [Notifications] Cleaning up channel instance (config preserved)');
+      cleanupChannel('notifications');
+    };
+  }, [user?.id, setupChannel, cleanupChannel]);
 
   const value = {
     notifications,

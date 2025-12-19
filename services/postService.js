@@ -1,7 +1,7 @@
 import { supabase } from "../lib/supabase";
-import { getFriendIds } from "./friendService";
+import { getFriendIds, getUsersWithMutualFriends } from "./friendService";
 import { uploadFile } from "./imageService";
-import { createNotification } from "./notificationService";
+import { createNotification, createShareNotification } from "./notificationService";
 
 export const createOrUpdatePost = async (post) => {
   try{
@@ -17,6 +17,17 @@ export const createOrUpdatePost = async (post) => {
         return fileResult;
       }
     }
+
+    // Set default visibility
+    if (!post.visibility) {
+      // avatar_update va cover_update mac dinh la public
+      if (post.post_type === 'avatar_update' || post.post_type === 'cover_update') {
+        post.visibility = 'public';
+      } else {
+        post.visibility = post.visibility || 'public';
+      }
+    }
+
     if(post.id){
       const {data, error} = await supabase
       .from('posts')
@@ -44,9 +55,27 @@ export const createOrUpdatePost = async (post) => {
       console.log('ceartePost err: ', error);
       return {success: false, msg: 'Khong the tao post'};
     }
-    else{
-      return {success: true, data: data};
+    
+    // Nếu là shared post, tạo notification cho chủ bài viết gốc
+    // CHỈ gửi thông báo nếu visibility KHÔNG phải private
+    if(data && post.isSharedPost && post.sharedPostId && post.visibility !== 'private'){
+      const {data: originalPost} = await supabase
+        .from('posts')
+        .select('userId')
+        .eq('id', post.sharedPostId)
+        .single();
+      
+      if(originalPost && originalPost.userId !== post.userId){
+        await createShareNotification(
+          post.userId,          // sharerId
+          originalPost.userId,  // originalPostUserId
+          post.sharedPostId,    // sharedPostId
+          data.id               // newPostId
+        );
+      }
     }
+    
+    return {success: true, data: data};
 
   }catch(error){
     console.log('ceartePost err: ', error);
@@ -54,10 +83,15 @@ export const createOrUpdatePost = async (post) => {
   }
 }
 
-export const fetchPost = async (limit=10, userId=null, friendsOnly= false, currentUserId = null) => {
+export const fetchPost = async (
+  limit = 10,
+  userId = null,
+  friendsOnly = false,
+  currentUserId = null,
+  cursorCreatedAt = null
+) => {
   try{
     if (friendsOnly && !currentUserId) {
-      console.log('⚠️ fetchPost: friendsOnly=true but currentUserId is missing');
       return { success: false, msg: 'Missing currentUserId for friendsOnly filter' };
     }
     let query = supabase
@@ -68,24 +102,129 @@ export const fetchPost = async (limit=10, userId=null, friendsOnly= false, curre
         postLikes(*),
         comments (count)  
       `)
-      .order('created_at', {ascending: false});
+      .order('created_at', {ascending: false})
+      .order('id', {ascending: false});
 
     if(userId){
-      console.log(`📍 Profile mode: Showing posts for userId=${userId}`);
+      // Xem profile cua 1 user cu the
       query = query.eq('userId', userId);
+      
+      // Neu xem profile cua nguoi khac, loc theo visibility
+      if (currentUserId && userId !== currentUserId) {
+        // Kiem tra xem co phai ban be khong
+        const friendRes = await getFriendIds(currentUserId);
+        const friendIds = friendRes.success ? friendRes.data : [];
+        const isFriend = friendIds.includes(userId);
+        
+        if (isFriend) {
+          // Ban be: xem duoc public va friends
+          query = query.in('visibility', ['public', 'friends']);
+        } else {
+          // Nguoi la: chi xem duoc public
+          query = query.eq('visibility', 'public');
+        }
+      }
+      // Neu xem profile cua chinh minh: khong loc, xem duoc tat ca
     } 
     else if(friendsOnly && currentUserId) {
+      // ================================================================
+      // HOME FEED LOGIC
+      // ================================================================
+      // 1. Posts của chính mình (public + friends, KHÔNG private)
+      // 2. Posts của bạn bè (public + friends)
+      // 3. Posts PUBLIC của người có ≥5 bạn chung
+      // 4. Nếu user mới (0 bạn): hiển thị TOP 20 posts phổ biến
+      // ================================================================
+      
       const friendIdsRes = await getFriendIds(currentUserId);
+      const friendIds = friendIdsRes.success ? friendIdsRes.data : [];
 
-      if (friendIdsRes.success && friendIdsRes.data.length > 0) {
-        const allowedUserIds = [currentUserId, ...friendIdsRes.data];
-        console.log(`✅ Home mode: Filtering posts from ${allowedUserIds.length} users (self + friends)`);
-        query = query.in('userId', allowedUserIds);
+      if (friendIds.length > 0) {        
+        // Lấy danh sách users có >= 5 bạn chung
+        const mutualUsersRes = await getUsersWithMutualFriends(currentUserId, 5, 50);
+        const mutualUserIds = mutualUsersRes.success ? mutualUsersRes.data : [];
+        
+        // Tạo điều kiện query:
+        // 1. Post của chính mình (public + friends, không private)
+        // 2. Post của bạn bè (public + friends)
+        // 3. Post PUBLIC của người có >= 5 bạn chung
+        
+        let orConditions = [
+          // Posts của mình (không lấy private ở home)
+          `and(userId.eq.${currentUserId},visibility.in.(public,friends))`,
+          // Posts của bạn bè
+          `and(userId.in.(${friendIds.join(',')}),visibility.in.(public,friends))`
+        ];
+        
+        // Thêm điều kiện cho người có bạn chung (nếu có)
+        if (mutualUserIds.length > 0) {
+          orConditions.push(
+            `and(userId.in.(${mutualUserIds.join(',')}),visibility.eq.public)`
+          );
+        }
+        
+        query = query.or(orConditions.join(','));
+        
       } else {
-        // ✅ Nếu không có bạn bè, chỉ show posts của mình
-        console.log('⚠️ No friends found, showing only own posts');
-        query = query.eq('userId', currentUserId);
+        // ────────────────────────────────────────────────────────────
+        // USER MỚI (0 BẠN BÈ): Hiển thị posts của mình + TOP posts phổ biến
+        // ────────────────────────────────────────────────────────────
+        
+        // Lấy TOP 20 posts phổ biến (nhiều likes) trong 7 ngày gần đây
+        const sevenDaysAgo = new Date();
+        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+        
+        // Query riêng để lấy popular posts
+        const { data: popularPosts } = await supabase
+          .from('posts')
+          .select(`
+            id,
+            userId,
+            postLikes(count)
+          `)
+          .eq('visibility', 'public')
+          .neq('userId', currentUserId)
+          .gte('created_at', sevenDaysAgo.toISOString())
+          .limit(100); // Lấy 100 để sort
+        
+        // Sort by like count và lấy top 20 user IDs
+        const popularUserIds = [];
+        if (popularPosts && popularPosts.length > 0) {
+          const sortedPosts = popularPosts
+            .map(p => ({
+              id: p.id,
+              userId: p.userId,
+              likeCount: p.postLikes?.[0]?.count || 0
+            }))
+            .sort((a, b) => b.likeCount - a.likeCount)
+            .slice(0, 20);
+          
+          // Lấy unique user IDs từ popular posts
+          const seenUserIds = new Set();
+          for (const p of sortedPosts) {
+            if (p.userId && !seenUserIds.has(p.userId)) {
+              seenUserIds.add(p.userId);
+              popularUserIds.push(p.userId);
+            }
+          }
+        }
+        
+        if (popularUserIds.length > 0) {
+          query = query.or(
+            `and(userId.eq.${currentUserId},visibility.in.(public,friends)),` +
+            `and(userId.in.(${popularUserIds.join(',')}),visibility.eq.public)`
+          );
+        } else {
+          // Fallback: chỉ posts của mình
+          query = query
+            .eq('userId', currentUserId)
+            .in('visibility', ['public', 'friends']);
+        }
       }
+    }
+
+    if (cursorCreatedAt) {
+      query = query.lt('created_at', cursorCreatedAt);
     }
 
     query = query.limit(limit);
@@ -225,17 +364,7 @@ export const fetchPosDetails = async (postId) => {
       comments(
         *,
         user: users(id, name, image),
-        commentLikes(*),
-        commentReplies!parentCommentId(
-          *,
-          user: users(id, name, image),
-          commentReplyLikes(*),
-          nestedReplies:commentReplies!parentReplyId(
-            *,
-            user: users(id, name, image),
-            commentReplyLikes(*)
-          )
-        )
+        commentLikes(*)
       )
     `)
     .eq('id', postId)
@@ -271,7 +400,7 @@ export const fetchPosDetails = async (postId) => {
         user: users(id,name,image)
       `)
       .eq('id', sharedPostData.sharedPostId)
-      .maybeSingle(); // ✅ ĐỔI THÀNH maybeSingle
+      .maybeSingle();
     
     // Nếu original post bị xóa, dùng shared post
     if (originalError || !originalPostData) {
@@ -302,23 +431,50 @@ export const fetchPosDetails = async (postId) => {
     }
     
     if (Array.isArray(data?.comments)) {
-      data.comments = data.comments.map(c => ({
-        ...c,
-        likes: c.commentLikes || [],
-        replies: (c.commentReplies || [])
-          .filter(r => !r.parentReplyId) 
-          .map(r => ({
-            ...r,
-            likes: r.commentReplyLikes || [],
-            user: r.user || null,
-            replies: (r.nestedReplies || []).map(nr => ({
-              ...nr,
-              likes: nr.commentReplyLikes || [],
-              user: nr.user || null,
-              replies: []
-            }))
-          }))
-      })).sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
+      const commentIds = data.comments.map((comment) => comment.id);
+      let repliesByComment = {};
+
+      if (commentIds.length > 0) {
+        const { data: repliesData, error: repliesError } = await supabase
+          .from('commentReplies')
+          .select(`
+            *,
+            user: users(id, name, image),
+            commentReplyLikes(*)
+          `)
+          .in('parentCommentId', commentIds)
+          .order('created_at', { ascending: true });
+
+        if (repliesError) {
+          console.log('fetchPostDetails replies error:', repliesError);
+        } else {
+          const repliesList = repliesData || [];
+          repliesByComment = repliesList.reduce((acc, reply) => {
+            const normalized = {
+              ...reply,
+              likes: reply.commentReplyLikes || [],
+            };
+            delete normalized.commentReplyLikes;
+
+            if (!acc[reply.parentCommentId]) {
+              acc[reply.parentCommentId] = [];
+            }
+            acc[reply.parentCommentId].push(normalized);
+            return acc;
+          }, {});
+        }
+      }
+
+      data.comments = data.comments
+        .map((comment) => ({
+          ...comment,
+          likes: comment.commentLikes || [],
+          replies: (repliesByComment[comment.id] || []).map((reply) => ({
+            ...reply,
+            user: reply.user || null,
+          })),
+        }))
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     }
     
     return {success: true, data: data}; 
@@ -477,26 +633,6 @@ export const createCommentReply = async (parentCommentId, text, userId, parentRe
         return { success: false, msg: 'Could not create reply' };
       }
 
-      // Tạo thông báo khi reply comment
-      // lấy thông tin cmt gốc để biết owner và postId
-      const {data: parentComment} = await supabase
-        .from('comments')
-        .select('userId, postId')
-        .eq('id', parentCommentId)
-        .single();
-
-      if(parentComment && parentComment.userId !== userId) {
-        await createNotification({
-          senderId: userId,
-          receiverId: parentComment.userId,
-          title: "replied to your comment",
-          data: JSON.stringify({
-            postId: parentComment.postId,
-            commentId: parentCommentId,
-            replyId: data.id
-          }),
-        });
-      }
 
       return { success: true, data };
   } catch (error){
@@ -617,10 +753,10 @@ export const removeReplyLike = async (replyId, userId) => {
 // remove post
 export const removePost = async (postId) => {
   try{
-    // First, fetch the post to get file information
+    // First, fetch the post to get file and post_type information
     const {data: post, error: fetchError} = await supabase
       .from('posts')
-      .select('file')
+      .select('file, post_type, userId')
       .eq('id', postId)
       .single();
 
@@ -629,17 +765,37 @@ export const removePost = async (postId) => {
       return {success: false, msg: 'could not fetch the post'};
     }
 
-    // If post has a file (image or video), delete it from Storage
+    // If post has a file (image or video), check if we should delete it
     if(post?.file){
-      const filePath = post.file;
-      const {error: storageError} = await supabase
-        .storage
-        .from('uploads')
-        .remove([filePath]);
+      let shouldDeleteFile = true;
 
-      if(storageError){
-        console.log('removePost storage err: ', storageError);
-        // Continue with post deletion even if storage deletion fails
+      // Nếu là post avatar_update hoặc cover_update, kiểm tra xem ảnh có đang được dùng không
+      if(post.post_type === 'avatar_update' || post.post_type === 'cover_update'){
+        const { data: userData } = await supabase
+          .from('users')
+          .select('image, coverImage')
+          .eq('id', post.userId)
+          .single();
+
+        // Nếu ảnh đang được dùng làm avatar hoặc cover hiện tại → không xóa file
+        if(userData?.image === post.file || userData?.coverImage === post.file){
+          shouldDeleteFile = false;
+          console.log('removePost: File is currently used as avatar/cover, skipping file deletion');
+        }
+      }
+
+      // Xóa file trong Storage nếu cần
+      if(shouldDeleteFile){
+        const filePath = post.file;
+        const {error: storageError} = await supabase
+          .storage
+          .from('uploads')
+          .remove([filePath]);
+
+        if(storageError){
+          console.log('removePost storage err: ', storageError);
+          // Continue with post deletion even if storage deletion fails
+        }
       }
     }
 

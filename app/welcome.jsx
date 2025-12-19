@@ -1,5 +1,4 @@
 import { useRouter } from 'expo-router'
-import React from 'react'
 import { Image, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native'
 import Button from '../components/Button'
 import ScreenWrapper from '../components/ScreenWrapper'
@@ -17,7 +16,7 @@ const Welcome = () => {
 
         {/* title */}
         <View>
-          <Text style={styles.title}>EduLink</Text>
+          <Text style={styles.title}>Mini_Social</Text>
           <Text style={styles.punchline}>Cùng học, cùng chơi, cùng phát triển.</Text>
         </View>
 

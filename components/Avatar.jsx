@@ -14,8 +14,11 @@ const Avatar = ({
   return (
     <Image
       source={getUserImageSrc(uri)}
-      trandition ={100}
-      style ={[styles.avatar, {height: size, width: size, borderRadius: rounded}, style]}
+      transition={100}
+      style={[styles.avatar, {height: size, width: size, borderRadius: rounded}, style]}
+      cachePolicy="memory-disk"
+      placeholder={require('../assets/images/defaultUser.png')}
+      placeholderContentFit="cover"
     />
   )
 }

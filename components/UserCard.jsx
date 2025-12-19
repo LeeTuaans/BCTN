@@ -1,4 +1,3 @@
-import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { theme } from '../constants/theme';
 import { hp, wp } from '../helpers/common';
@@ -33,12 +32,12 @@ const UserCard = ({ user, onPress }) => {
           )}
         </View>
 
-        {/* Department + Address */}
+        {/* Bio + Address */}
         <View style={styles.detailsRow}>
-          {user?.department && (
+          {user?.bio && (
             <>
               <Text style={styles.detail} numberOfLines={1}>
-                {user.department}
+                {user.bio}
               </Text>
               {user?.address && <Text style={styles.separator}>•</Text>}
             </>

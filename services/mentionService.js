@@ -1,16 +1,34 @@
 import { supabase } from "../lib/supabase";
 
+const normalizeText = (str) =>
+  (str || "")
+    .toLowerCase()
+    .normalize("NFD")                // tách chữ + dấu
+    .replace(/[\u0300-\u036f]/g, "") // bỏ dấu
+    .replace(/\s+/g, " ")
+    .trim();
+
 export const parseMentions = (text) => {
   if (!text) return [];
 
-  const mentionRegex = /@(\w+)/g;
-  const matches = text.matchAll(mentionRegex);
+  const usernames = new Set();
 
-  // chuyển thành mảng để lấy tên user (user.name)
-  const usernames = [...matches].map(match => match[1]);
+  // Style MỚI: mention được chèn kèm ký tự zero-width-space sau tên
+  const newStyleRegex = /@([^@\u200b]+)\u200b/g;
+  let match;
+  while ((match = newStyleRegex.exec(text)) !== null) {
+    const username = match[1].trim();
+    if (username) usernames.add(username);
+  }
 
-  // loại bỏ các user trùng lặp = Set
-  return [...new Set(usernames)];
+  // Backward-compatible: mention CŨ chỉ 1 “từ” sau @ (không khoảng trắng)
+  const oldStyleRegex = /@([\w\u00C0-\u024F\u1E00-\u1EFF]+)/g;
+  while ((match = oldStyleRegex.exec(text)) !== null) {
+    const username = match[1].trim();
+    if (username) usernames.add(username);
+  }
+
+  return [...usernames];
 };
 
 /**
@@ -48,11 +66,14 @@ export const searchFriendsForMention = async (query, userId) => {
       return {success: true, data: []};
     }
 
+     const cleanedQuery = normalizeText(query || "");
+
     const {data: friendships, error: friendError} = await supabase
       .from('friendships')
       .select('userId1, userId2')
       .or(`userId1.eq.${userId}, userId2.eq.${userId}`)
       .eq('status', 'accepted');
+    
 
     if(friendError){
       console.log('error in searchFriendsForMention', friendError);
@@ -68,15 +89,27 @@ export const searchFriendsForMention = async (query, userId) => {
     const {data, error} = await supabase
       .from('users')
       .select('id, name, image')
-      .in('id', friendIds)
-      .ilike('name', `%${query}%`)
-      .limit(5);
+      .in('id', friendIds);
 
       if(error) {
         console.log('error in searchFriendsForMention', error);
         return {success: false, msg: error.message};
       }
-      return {success: true, data: data || []};
+
+      const users = data || [];
+
+      // Nếu chưa gõ gì (mới gõ "@") → trả 5 bạn đầu tiên
+      if (!cleanedQuery) {
+        return { success: true, data: users.slice(0, 5) };
+      }
+
+      // Lọc accent-insensitive
+      const filtered = users.filter((u) =>
+      normalizeText(u.name).includes(cleanedQuery)
+    );
+
+
+      return {success: true, data: filtered.slice(0, 5)};
   } catch (error) {
     console.log('error in searchFriendsForMention', error);
     return {success: false, msg: error.message};

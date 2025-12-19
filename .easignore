@@ -4,6 +4,9 @@
 node_modules/
 node_modules/**
 
+# Admin Web (không liên quan đến mobile app)
+admin-web/
+
 # Expo
 .expo/
 .expo-shared/

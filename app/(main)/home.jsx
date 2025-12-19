@@ -14,7 +14,7 @@ import { usePosts } from "../../contexts/PostsContext";
 import { useRealtime } from "../../contexts/RealtimeContext";
 import { hp, wp } from "../../helpers/common";
 import { supabase } from "../../lib/supabase";
-import { getFriendIds } from "../../services/friendService";
+import { getFriendIds, getUsersWithMutualFriends } from "../../services/friendService";
 import {
   createPostLike,
   fetchPost,
@@ -22,9 +22,8 @@ import {
 } from "../../services/postService";
 import { getUserData } from "../../services/userService";
 
-let limit = 0;
 const Home = () => {
-  const { user, setAuth } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
   const { posts, setPosts, hasMore, setHasMore, hasInitiallyLoaded } = usePosts();
   const [refreshing, setRefreshing] = useState(false);
@@ -32,45 +31,81 @@ const Home = () => {
   const [loading, setLoading] = useState(false);
   const { totalUnreadCount } = useChat();
   const { setupChannel, cleanupChannel } = useRealtime();
+  const PAGE_SIZE = 5; // load fewer posts per page to reduce UI load
+  const cursorRef = useRef(null); // Tracks created_at cursor for pagination
   
   // Thêm ref cho FlatList
   const flatListRef = useRef(null);
 
 
-  //  Wrap với useCallback để stable reference
-  const checkIfFriendOrMe = useCallback(async (postUserId) => {
-    if (!postUserId) return false;
-    if (postUserId === user?.id) return true;
-    if (!user?.id) return false;
-
-    const friendRes = await getFriendIds(user.id);
-    if (!friendRes.success) return false;
-    const friendIds = Array.isArray(friendRes.data) ? friendRes.data : [];
-    return friendIds.includes(postUserId);
-  }, [user?.id]); // Chỉ depend on user.id
-
-
-  const handlePostEvent = useCallback(async (payload) => {
+  const handlePostEvent = useCallback(async (payload, abortSignal) => {
     try {
+      if (abortSignal?.aborted) return;
       console.log("Realtime event:", payload.eventType, payload.new?.id || payload.old?.id);
 
       if (payload.eventType === "INSERT" && payload?.new?.id) {
+        if (abortSignal?.aborted) return;
         const newPost = { ...payload.new };
 
-        // CHANGED: ensure user.id ready and check friend relation safely
-        const allowed = await checkIfFriendOrMe(newPost.userId);
-        if (!allowed) {
-          console.log('Post from non-friend, skipping...');
+        // ================================================================
+        // VISIBILITY CHECK CHO REALTIME (ĐÃ CẬP NHẬT)
+        // ================================================================
+        const postVisibility = newPost.visibility || 'public';
+        const postUserId = newPost.userId;
+        
+        // Post private KHÔNG BAO GIỜ hiện ở Home
+        if (postVisibility === 'private') {
+          console.log('Post private, skipping from home feed...');
           return;
+        }
+        
+        // Nếu là post của chính mình → cho phép (trừ private đã check ở trên)
+        if (postUserId === user?.id) {
+          // Allowed - post của chính mình
+        } else {
+          // Kiểm tra quan hệ bạn bè
+          const friendRes = await getFriendIds(user?.id);
+          const friendIds = friendRes.success ? friendRes.data : [];
+          const isFriend = friendIds.includes(postUserId);
+          
+          if (isFriend) {
+            // Bạn bè: cho phép public và friends
+            if (postVisibility === 'friends' || postVisibility === 'public') {
+              // Allowed
+            } else {
+              return;
+            }
+          } else {
+            // Người lạ: chỉ cho phép PUBLIC + phải có ≥5 bạn chung
+            if (postVisibility !== 'public') {
+              console.log('Post from stranger is not public, skipping...');
+              return;
+            }
+            
+            // Kiểm tra có đủ bạn chung không
+            if (friendIds.length > 0) {
+              // User có bạn bè → kiểm tra bạn chung
+              const mutualUsersRes = await getUsersWithMutualFriends(user?.id, 5, 50);
+              const mutualUserIds = mutualUsersRes.success ? mutualUsersRes.data : [];
+              
+              if (!mutualUserIds.includes(postUserId)) {
+                console.log('Stranger with <5 mutual friends, skipping...');
+                return;
+              }
+            }
+            // User mới (0 bạn) → cho phép xem posts public (sẽ được giới hạn bởi query)
+          }
         }
 
         // fetch author
+        if (abortSignal?.aborted) return;
         const res = await getUserData(newPost.userId);
+        if (abortSignal?.aborted) return;
         newPost.user = res.success ? res.data : {};
         newPost.postLikes = newPost.postLikes || [];
         newPost.comments = newPost.comments || [{ count: 0 }];
 
-        // CHANGED: guard when sharedPostId exists and is valid
+        // guard when sharedPostId exists and is valid
         if (newPost.sharedPostId) {
           const sharedId = String(newPost.sharedPostId || "").trim();
           if (sharedId) {
@@ -95,6 +130,7 @@ const Home = () => {
       }
 
       if (payload.eventType === "UPDATE" && payload?.new?.id) {
+        // Simple merge for post updates (body, visibility, etc)
         setPosts((prevPosts) =>
           prevPosts.map((p) => (p.id === payload.new.id ? { ...p, ...payload.new } : p))
         );
@@ -102,58 +138,231 @@ const Home = () => {
     } catch (err) {
       console.log("handlePostEvent error:", err);
     }
-  }, [setPosts, user?.id, checkIfFriendOrMe]);
+  }, [setPosts, user?.id]);
+
+  // ✅ Handler cho likes - đưa ra ngoài để stable
+  const handleLikeEvent = useCallback(async (payload) => {
+    try {
+      const postId = payload.new?.postId || payload.old?.postId;
+      if (!postId) return;
+
+      console.log('[Home] 🔥 Like event:', payload.eventType, 'postId:', postId);
+
+      // Fetch lại post để update likes count
+      const { data: updatedPost, error } = await supabase
+        .from("posts")
+        .select(`
+          *,
+          user: users(id, name, image),
+          postLikes(*),
+          comments(count)
+        `)
+        .eq("id", postId)
+        .single();
+
+      if (!error && updatedPost) {
+        console.log('[Home] ✅ Updated post likes:', updatedPost.postLikes?.length || 0);
+        setPosts((prevPosts) =>
+          prevPosts.map((p) => (p.id === postId ? updatedPost : p))
+        );
+      } else {
+        console.log('[Home] ❌ Failed to fetch updated post:', error);
+      }
+    } catch (err) {
+      console.log('[Home] handleLikeEvent error:', err);
+    }
+  }, [setPosts]);
+
+  // ✅ Handler cho comments - đưa ra ngoài để stable
+  const handleCommentEvent = useCallback(async (payload) => {
+    try {
+      const postId = payload.new?.postId || payload.old?.postId;
+      if (!postId) return;
+
+      console.log('[Home] 💬 Comment event:', payload.eventType, 'postId:', postId);
+
+      // Fetch lại post để update comments count
+      const { data: updatedPost, error } = await supabase
+        .from("posts")
+        .select(`
+          *,
+          user: users(id, name, image),
+          postLikes(*),
+          comments(count)
+        `)
+        .eq("id", postId)
+        .single();
+
+      if (!error && updatedPost) {
+        console.log('[Home] ✅ Updated post comments:', updatedPost.comments?.[0]?.count || 0);
+        setPosts((prevPosts) =>
+          prevPosts.map((p) => (p.id === postId ? updatedPost : p))
+        );
+      }
+    } catch (err) {
+      console.log('[Home] handleCommentEvent error:', err);
+    }
+  }, [setPosts]);
+
+  // ✅ Use ref to avoid recreating handler on every render
+  const handlePostEventRef = useRef(handlePostEvent);
+  useEffect(() => {
+    handlePostEventRef.current = handlePostEvent;
+  }, [handlePostEvent]);
 
   useEffect(() => {
     if (!user?.id) return;
 
-    console.log("📡 [Home] Setting up posts realtime channel");
+    console.log("📡 [Home] Setting up posts realtime channels");
+    const abortController = new AbortController();
+    const signal = abortController.signal;
 
-    // Setup channel qua RealtimeContext
-    setupChannel({
-      name: "posts",
-      table: "posts",
-      event: "*",
-      onChange: handlePostEvent, // iOS dùng onChange
-      onInsert: handlePostEvent,  // Android dùng riêng
-      onUpdate: handlePostEvent,
-      onDelete: handlePostEvent,
-    });
-
-    // Cleanup
-    return () => {
-      console.log("🧹 [Home] Cleanup posts channel");
-      cleanupChannel("posts");
+    // Stable handler - sử dụng ref để tránh recreate channel
+    const wrappedHandler = (payload) => {
+      try {
+        // Lấy latest handler từ ref
+        if (handlePostEventRef.current) {
+          handlePostEventRef.current(payload, signal);
+        }
+      } catch (error) {
+        console.error('[Home] Error in realtime handler:', error);
+      }
     };
-  }, [handlePostEvent, user?.id]); // ✅ Removed setupChannel, cleanupChannel from deps
 
+    try {
+      // 1. Setup posts channel
+      setupChannel({
+        name: "posts",
+        table: "posts",
+        event: "*",
+        onChange: wrappedHandler,
+        onInsert: wrappedHandler,
+        onUpdate: wrappedHandler,
+        onDelete: wrappedHandler,
+      });
+
+      // 2. Setup post_likes channel
+      setupChannel({
+        name: "home_post_likes",
+        table: "postLikes",
+        event: "*",
+        onChange: handleLikeEvent,
+        onInsert: handleLikeEvent,
+        onDelete: handleLikeEvent,
+      });
+
+      // 3. Setup comments channel
+      setupChannel({
+        name: "home_comments",
+        table: "comments",
+        event: "*",
+        onChange: handleCommentEvent,
+        onInsert: handleCommentEvent,
+        onDelete: handleCommentEvent,
+      });
+    } catch (error) {
+      console.error('[Home] Error setting up channels:', error);
+    }
+
+    // ✅ CLEANUP
+    return () => {
+      console.log("🧹 [Home] Cleaning up realtime channels");
+      abortController.abort();
+      cleanupChannel("posts");
+      cleanupChannel("home_post_likes");
+      cleanupChannel("home_comments");
+    };
+  }, [user?.id, setupChannel, cleanupChannel, setPosts]);
+  
   // Re-render when returning to Home screen to reflect context changes
   useFocusEffect(
     useCallback(() => {
       // Just force re-render - DON'T fetch data, context is already updated
       setRefreshKey(prev => prev + 1);
-      // console.log(" Home screen focused - context already synced");
+      // console.log("🏠 Home screen focused - context already synced");
     }, [])
   );
 
 
+  const getPosts = useCallback(async (isRefresh = false) => {
+
+    if (!user?.id) {
+      console.log('getPosts skipped: user.id not ready');
+      return null;
+    }
+
+    if (loading) return null;
+    if (!hasMore && !isRefresh) return null;
   
+    const cursor = isRefresh ? null : cursorRef.current;
+    setLoading(true);
+  
+    let res;
+    try {
+      res = await fetchPost(PAGE_SIZE, null, true, user.id, cursor);
+    } catch (e) {
+      console.log('fetchPost threw:', e);
+      setLoading(false);
+      return;
+    }
+  
+    if (res && res.success) {
+      const newPosts = res.data || [];
+
+      setPosts((prevPosts) => {
+        if (isRefresh) return newPosts;
+
+        const existingIds = new Set(prevPosts.map((p) => p.id));
+        const merged = [...prevPosts];
+        newPosts.forEach((post) => {
+          if (!existingIds.has(post.id)) {
+            merged.push(post);
+          }
+        });
+        return merged;
+      });
+
+      if (newPosts.length < PAGE_SIZE) {
+        setHasMore(false);
+      } else {
+        setHasMore(true);
+      }
+
+      if (newPosts.length > 0) {
+        cursorRef.current = newPosts[newPosts.length - 1].created_at;
+      } else if (isRefresh) {
+        cursorRef.current = null;
+      }
+    } else {
+      console.log('fetchPost failed:', res?.msg || 'unknown');
+    }
+  
+    setLoading(false);
+  }, [user?.id, loading, hasMore, setHasMore, setPosts]);
+
   const refreshPosts = useCallback(async () => {
     setRefreshing(true);
-    limit = 0;
+    cursorRef.current = null;
     setHasMore(true);
-    await getPosts();
+    await getPosts(true);
     setRefreshing(false);
-  }, []);
+  }, [getPosts, setHasMore]);
 
-  // ✅ Scroll to top function
+  useEffect(() => {
+    if (user?.id && !hasInitiallyLoaded.current) {
+      hasInitiallyLoaded.current = true;
+      refreshPosts();
+    }
+  }, [user?.id, hasInitiallyLoaded, refreshPosts]);
+
+  //  Scroll to top function
   const scrollToTop = useCallback(() => {
     if (flatListRef.current) {
       flatListRef.current.scrollToOffset({ offset: 0, animated: true });
     }
   }, []);
 
-  // ✅ Handle home press function - exposed to BottomNav
+  //  Handle home press function - exposed to BottomNav
   const handleHomePress = useCallback(() => {
     console.log("🏠 Home button pressed");
     scrollToTop();
@@ -163,48 +372,12 @@ const Home = () => {
     }, 300);
   }, [scrollToTop, refreshPosts]);
 
-  const getPosts = async () => {
-
-    if (!user?.id) {
-      console.log('getPosts skipped: user.id not ready');
-      return null;
-    }
-    if (!hasMore || loading) return null;
-  
-    setLoading(true);
-    limit = limit + 10;
-  
-    let res;
-    try {
-      res = await fetchPost(limit, null, true, user.id);
-    } catch (e) {
-      console.log('fetchPost threw:', e);
-      setLoading(false);
-      return;
-    }
-  
-    if (res && res.success) {
-      if ((posts || []).length === res.data.length) {
-        setHasMore(false);
-      }
-      setPosts(res.data);
-    } else {
-      console.log('fetchPost failed:', res?.msg || 'unknown');
-    }
-  
-    setLoading(false);
-  };
-
-
-
-
-
 
   // Handler to update likes in context
   const handleLike = useCallback(async (postId) => {
     if (!user) return;
 
-    console.log(`🎯 handleLike called for post ${postId}`);
+    console.log(`handleLike called for post ${postId}`);
 
     // Variable to store original state and liked status
     let originalPosts = null;
@@ -232,7 +405,7 @@ const Home = () => {
             ? post.postLikes.filter(like => like.userId !== user.id)
             : [...(post.postLikes || []), { userId: user.id, postId: post.id }];
           
-          console.log(`🔄 Updated likes for post ${postId}: ${post.postLikes?.length || 0} -> ${newPostLikes.length}`);
+          console.log(`Updated likes for post ${postId}: ${post.postLikes?.length || 0} -> ${newPostLikes.length}`);
           
           return {
             ...post,
@@ -245,8 +418,6 @@ const Home = () => {
           const newPostLikes = liked
             ? post.sharedPost.postLikes.filter(like => like.userId !== user.id)
             : [...(post.sharedPost.postLikes || []), { userId: user.id, postId: postId }];
-          
-          // console.log(`🔄 Updated likes for shared post ${postId}: ${post.sharedPost.postLikes?.length || 0} -> ${newPostLikes.length}`);
           
           return {
             ...post,
@@ -283,10 +454,9 @@ const Home = () => {
       // Force FlatList re-render to update UI
       // setRefreshKey(prev => prev + 1);
     }
-  // }, [user, setPosts, setRefreshKey]);
 }, [user, setPosts]);
 
-  // ✅ Expose handleHomePress to global scope for BottomNav
+  //  Expose handleHomePress to global scope for BottomNav
   useEffect(() => {
     homeHandlers.handleHomePress = handleHomePress;
     return () => {
@@ -300,7 +470,7 @@ const Home = () => {
       <View style={styles.container}>
         {/* header */}
         <View style={styles.header}>
-          <Text style={styles.title}>EduLink</Text>
+          <Text style={styles.title}>Mini_Social</Text>
           <View style={styles.icons}>
             <Pressable onPress={() => router.push("search")}>
               <Icon
@@ -326,8 +496,7 @@ const Home = () => {
                 </View>
               )}
             </Pressable>
-            <Pressable onPress={() => router.push("profile")}>
-              
+            <Pressable onPress={() => router.push("profile")}>              
               <Avatar
                 uri={user?.image}
                 size={hp(4.3)}
@@ -342,7 +511,6 @@ const Home = () => {
         <FlatList
           ref={flatListRef}
           data={posts}
-          // extraData={[refreshKey, handleLike]}
           extraData={refreshKey}
           refreshing={refreshing}
           onRefresh={refreshPosts}
@@ -350,12 +518,9 @@ const Home = () => {
           contentContainerStyle={styles.listStyle}
           keyExtractor={(item) => item.id.toString()}
           renderItem={({ item }) => {
-            // console.log(` Rendering PostCard ${item.id}, handleLike=${typeof handleLike}, user=${!!user}`);
             const likePropHandler = handleLike ? () => handleLike(item.id) : undefined;
-            // console.log(`Created likePropHandler for ${item.id}: ${typeof likePropHandler}`);
             return (
               <PostCard 
-                // key={`${item.id}-${refreshKey}`}
                 key={item.id}
                 item={item} 
                 currentUser={user} 
@@ -365,20 +530,33 @@ const Home = () => {
             );
           }}
           onEndReached={() => {
-            getPosts();
-            console.log("got to the end");
+            if (!loading && hasMore) {
+              getPosts();
+              console.log("got to the end");
+            }
           }}
-          onEndReachedThreshold={0}
+          onEndReachedThreshold={0.2}
+          // Performance optimizations
+          removeClippedSubviews={true}
+          maxToRenderPerBatch={10}
+          updateCellsBatchingPeriod={50}
+          initialNumToRender={10}
+          windowSize={10}
+          getItemLayout={(data, index) => ({
+            length: 500,
+            offset: 500 * index,
+            index,
+          })}
           ListFooterComponent={
-            hasMore ? (
+            loading ? (
               <View style={{ marginVertical: posts.length == 0 ? 200 : 30 }}>
                 <Loading />
               </View>
-            ) : (
+            ) : !hasMore ? (
               <View style={{ marginVertical: 30 }}>
                 <Text style={styles.noPosts}>No more posts</Text>
               </View>
-            )
+            ) : null
           }
         />
       </View>
@@ -389,7 +567,7 @@ const Home = () => {
   );
 };
 
-// ✅ Export handle function for BottomNav
+// Export handle function for BottomNav
 export { Home as default };
 export const homeHandlers = {
   handleHomePress: null, // Will be set by Home component

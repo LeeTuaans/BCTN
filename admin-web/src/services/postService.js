@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase'
+import { deleteStorageFile } from './storageService'
 
 export async function getAllPosts() {
   try {
@@ -45,6 +46,20 @@ export async function getPostById(postId) {
  */
 export async function deletePost(postId) {
   try {
+    // Delete attached file (if any) before removing DB row
+    try {
+      const { data: postRow } = await supabase
+        .from('posts')
+        .select('file')
+        .eq('id', postId)
+        .maybeSingle()
+      if (postRow?.file) {
+        await deleteStorageFile(postRow.file)
+      }
+    } catch (fileErr) {
+      console.error('Delete post file warning:', fileErr)
+    }
+
     const { error } = await supabase
       .from('posts')
       .delete()

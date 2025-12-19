@@ -66,9 +66,12 @@ const usePresence = () => {
       if (!user?.id) return;
 
       try {
-        await updatePresence(user.id, isOnline);
+        const result = await updatePresence(user.id, isOnline);
+        if (!result.success) {
+          console.warn('[Presence] Update failed:', result.msg);
+        }
       } catch (error) {
-        console.warn('Failed to update presence', error);
+        console.warn('[Presence] Failed to update presence', error);
       }
     },
     [user?.id]
@@ -130,12 +133,17 @@ const usePresence = () => {
     }));
   }, []);
 
+  // ============================================================================
+  // REALTIME CHANNEL - Lắng nghe thay đổi presence từ database
+  // ============================================================================
   useEffect(() => {
     if (!user?.id) {
       setPresenceMap({});
       return;
     }
 
+    console.log('[Presence] Setting up realtime channel');
+    
     setupChannel({
       name: CHANNEL_NAME,
       table: 'user_presence',
@@ -144,29 +152,46 @@ const usePresence = () => {
     });
 
     return () => {
+      console.log('[Presence] Cleaning up realtime channel');
       cleanupChannel(CHANNEL_NAME);
     };
   }, [user?.id, handlePresenceEvent, setupChannel, cleanupChannel]);
 
+  // ============================================================================
+  // ONLINE STATUS SYNC - Sync trạng thái online/offline của user hiện tại
+  // ============================================================================
   useEffect(() => {
     if (!user?.id) return;
 
     let isMounted = true;
+    let isSettingOffline = false; // Flag để tránh race condition
 
     const syncOnlineStatus = async (online) => {
       if (!isMounted) return;
+      
+      // Nếu đang set offline thì không cho set online
+      if (isSettingOffline && online) {
+        console.log('[Presence] Blocked online update - cleanup in progress');
+        return;
+      }
+      
+      console.log(`[Presence] Setting user ${user.id} to ${online ? 'ONLINE' : 'OFFLINE'}`);
       await setOnlineStatus(online);
     };
 
+    // Set online khi mount
     syncOnlineStatus(true);
 
     const handleAppStateChange = (nextState) => {
       const previousState = appStateRef.current;
       appStateRef.current = nextState;
 
+      // Tránh duplicate events
       if (previousState === nextState) {
         return;
       }
+
+      console.log(`[Presence] AppState: ${previousState} -> ${nextState}`);
 
       if (nextState === 'active') {
         syncOnlineStatus(true);
@@ -177,9 +202,14 @@ const usePresence = () => {
 
     const subscription = AppState.addEventListener('change', handleAppStateChange);
 
+    // Cleanup function - ĐẢM BẢO set offline trước khi unmount
     return () => {
+      console.log('[Presence] Cleanup - setting offline');
       isMounted = false;
+      isSettingOffline = true;
       subscription.remove();
+      
+      // Set offline ngay lập tức (sync call để đảm bảo chạy)
       setOnlineStatus(false);
     };
   }, [user?.id, setOnlineStatus]);

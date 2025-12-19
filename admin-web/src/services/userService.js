@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase'
+import { deleteStorageFile } from './storageService'
 
 /**
  * Get all users
@@ -231,57 +232,97 @@ export async function updateUser(userId, updates) {
  * 2. Create a separate supabase client with service_role key
  * 3. Never expose service_role key to frontend (use backend API instead)
  */
+// export async function createUser(userData) {
+//   try {
+//     const normalizeEmail = (value = "") =>
+//       String(value)
+//         .normalize("NFKC")
+//         // .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
+//         .replace(/[\s\u00A0\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\u2060]/g, "")
+//         .toLowerCase();
+
+//     const email = normalizeEmail(userData.email);
+
+//     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+//       throw new Error(`Invalid email after normalize: "${email}"`);
+//     }
+
+
+//     // Create auth user with metadata
+//     const { data: authData, error: authError } = await supabase.auth.signUp({
+//       email: email,
+//       password: userData.password,
+//       options: {
+//         data: {
+//           name: userData.name,
+//           role: userData.role || 'user', //  Lưu role vào metadata
+//         },
+//         emailRedirectTo: undefined
+//       }
+//     })
+
+//     if (authError) throw authError
+    
+//     if (!authData.user) {
+//       throw new Error('User creation failed')
+//     }
+
+//     // Wait for trigger
+//     await new Promise(resolve => setTimeout(resolve, 1000))
+
+//     // Update database
+//     const { error: updateError } = await supabase
+//       .from('users')
+//       .update({
+//         name: userData.name,
+//         role: userData.role || 'user',
+//         phoneNumber: userData.phoneNumber || null,
+//         address: userData.address || null,
+//         bio: userData.bio || null
+//       })
+//       .eq('id', authData.user.id)
+
+//     if (updateError) {
+//       console.warn('Update user profile warning:', updateError)
+//     }
+
+//     await logActivity('create_user', 'user', authData.user.id, {
+//       email: userData.email,
+//       role: userData.role
+//     })
+
+//     return { success: true, data: authData.user }
+//   } catch (error) {
+//     console.error('Create user error:', error)
+//     return { success: false, error: error.message }
+//   }
+// }
 export async function createUser(userData) {
   try {
-    // Create auth user with metadata
-    const { data: authData, error: authError } = await supabase.auth.signUp({
-      email: userData.email,
-      password: userData.password,
-      options: {
-        data: {
+    const { data, error } = await supabase.functions.invoke(
+      'admin-create-user',
+      {
+        body: {
+          email: userData.email,
+          password: userData.password,
           name: userData.name,
-          role: userData.role || 'user', // ✅ Lưu role vào metadata
+          role: userData.role || 'user',
+          phoneNumber: userData.phoneNumber || null,
+          address: userData.address || null,
+          bio: userData.bio || null,
         },
-        emailRedirectTo: undefined
       }
-    })
+    )
 
-    if (authError) throw authError
-    
-    if (!authData.user) {
-      throw new Error('User creation failed')
-    }
+    if (error) throw error
 
-    // Wait for trigger
-    await new Promise(resolve => setTimeout(resolve, 1000))
-
-    // Update database
-    const { error: updateError } = await supabase
-      .from('users')
-      .update({
-        name: userData.name,
-        role: userData.role || 'user',
-        phoneNumber: userData.phoneNumber || null,
-        address: userData.address || null,
-        bio: userData.bio || null
-      })
-      .eq('id', authData.user.id)
-
-    if (updateError) {
-      console.warn('Update user profile warning:', updateError)
-    }
-
-    await logActivity('create_user', 'user', authData.user.id, {
-      email: userData.email,
-      role: userData.role
-    })
-
-    return { success: true, data: authData.user }
+    return { success: true, data: data.user }
   } catch (error) {
     console.error('Create user error:', error)
     return { success: false, error: error.message }
   }
 }
+
 
 /**
  * Delete user (Hard delete - xóa toàn bộ dữ liệu)
@@ -292,6 +333,22 @@ export async function deleteUser(userId) {
     // Get moderator info for logging
     const { data: { user: moderator } } = await supabase.auth.getUser()
     const moderatorId = moderator?.id || null
+
+    // Cleanup user-owned content to satisfy FK constraints and remove media
+    await deleteUserContent(userId)
+
+    // Delete user avatar/cover if stored
+    try {
+      const { data: userRow } = await supabase
+        .from('users')
+        .select('image, "coverImage"')
+        .eq('id', userId)
+        .maybeSingle()
+      if (userRow?.image) await deleteStorageFile(userRow.image)
+      if (userRow?.coverImage) await deleteStorageFile(userRow.coverImage)
+    } catch (fileErr) {
+      console.error('Delete user file warning:', fileErr)
+    }
 
     // Log activity before deletion
     await logActivity('delete_user', 'user', userId, {
@@ -316,6 +373,56 @@ export async function deleteUser(userId) {
   } catch (error) {
     console.error('Delete user error:', error)
     return { success: false, error: error.message }
+  }
+}
+
+// Delete posts/comments/etc owned by user to avoid FK violations
+async function deleteUserContent(userId) {
+  try {
+    // Posts with media
+    const { data: posts } = await supabase
+      .from('posts')
+      .select('id, file')
+      .eq('userId', userId)
+
+    if (posts?.length) {
+      for (const post of posts) {
+        if (post.file) {
+          await deleteStorageFile(post.file)
+        }
+      }
+      await supabase.from('posts').delete().in('id', posts.map(p => p.id))
+    }
+
+    // Comments and replies by user
+    await supabase.from('commentReplies').delete().eq('userId', userId)
+    await supabase.from('comments').delete().eq('userId', userId)
+
+    // Forum questions/answers (remove files if any)
+    const { data: questions } = await supabase
+      .from('forum_questions')
+      .select('id, file')
+      .eq('user_id', userId)
+    if (questions?.length) {
+      for (const q of questions) {
+        if (q.file) await deleteStorageFile(q.file)
+      }
+      await supabase.from('forum_questions').delete().in('id', questions.map(q => q.id))
+    }
+
+    const { data: answers } = await supabase
+      .from('forum_answers')
+      .select('id')
+      .eq('user_id', userId)
+    if (answers?.length) {
+      await supabase.from('forum_answers').delete().in('id', answers.map(a => a.id))
+    }
+
+    await supabase.from('answer_comments').delete().eq('user_id', userId)
+
+    // Notifications or friendships could remain if not FK constrained; skip for now
+  } catch (err) {
+    console.error('deleteUserContent warning:', err)
   }
 }
 

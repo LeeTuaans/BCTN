@@ -1,16 +1,18 @@
 import { Image } from "expo-image";
-import { useVideoPlayer, VideoView } from "expo-video";
 import moment from "moment";
 import "moment/locale/vi";
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { RenderHTML } from "react-native-render-html";
 import Icon from "../assets/icons";
 import { theme } from "../constants/theme";
+import { useReport } from "../contexts/ReportContext";
 import { hp, wp } from "../helpers/common";
+import { extractPlainText } from "../helpers/text";
 import { getSupabaseFileUrl } from "../services/imageService";
 import { createPostLike, removePostLike } from "../services/postService";
 import Avatar from "./Avatar";
+import ImageViewer from "./ImageViewer";
 
 moment.locale("vi");
 export const frommatTime = (date) => {
@@ -53,6 +55,19 @@ const tagsStyles = {
   },
 };
 
+// Helper function to get visibility icon
+const getVisibilityIcon = (visibility) => {
+  switch(visibility) {
+    case 'friends':
+      return 'users';
+    case 'private':
+      return 'lock';
+    case 'public':
+    default:
+      return 'globe';
+  }
+};
+
 const PostCard = ({
   item,
   currentUser,
@@ -67,6 +82,8 @@ const PostCard = ({
   screenUserId,      
   scrollToTopRef,
   minimal = false,
+  videoNode = null,
+  sharedVideoNode = null,
 }) => {
   // console.log('post item:', item);
   const shadowStyles = {
@@ -81,6 +98,11 @@ const PostCard = ({
 
   
   const [likes, setLikes] = useState([]);
+  const [showActionMenu, setShowActionMenu] = useState(false);
+  const [imageViewerVisible, setImageViewerVisible] = useState(false);
+  const [selectedImage, setSelectedImage] = useState(null);
+  const { openReport } = useReport();
+  const isOwnPost = currentUser?.id === item?.userId;
   
   // Use ref to always have latest onLikeProp
   const onLikePropRef = useRef(onLikeProp);
@@ -95,30 +117,51 @@ const PostCard = ({
   }, [item?.postLikes, item?.id]);
 
   const uri = getSupabaseFileUrl(item?.file);
-  const player = useVideoPlayer(uri, (player) => {
-    if (player) {
-      player.loop = true;
-      // player.play();
-    }
-  });
+  const isVideo = item?.file && item?.file.includes("postVideos");
+  // Prefer showing lightweight preview instead of mounting video players in feed to avoid OOM
+  const getVideoPoster = (post) => {
+    if (!post) return null;
+    const posterPath = post.thumbnail || post.videoThumbnail || post.previewImage;
+    return posterPath ? getSupabaseFileUrl(posterPath) : null;
+  };
 
-  // ktra xem bài viết đc chia sẻ có chứa file video hay ko, nếu có thì lấy URL của file
-  const sharedPostVideoPlayer = useVideoPlayer(
-    item?.sharedPost?.file ? getSupabaseFileUrl(item?.sharedPost?.file) : null,
-    (player) => {
-      if (player) {
-        player.loop = true;
-      }
-    }
+  const sharedIsVideo = item?.sharedPost?.file && item?.sharedPost?.file.includes("postVideos");
+
+  const renderVideoPreview = (posterUri, height, onPress) => (
+    <TouchableOpacity
+      activeOpacity={0.9}
+      onPress={(e) => {
+        e.stopPropagation();
+        onPress?.();
+      }}
+    >
+      <View style={[styles.videoPlaceholder, { height }]}>
+        {posterUri ? (
+          <Image
+            source={posterUri}
+            transition={100}
+            style={styles.videoThumbnail}
+            contentFit="cover"
+          />
+        ) : (
+          <View style={[styles.videoThumbnail, styles.videoFallback]} />
+        )}
+        <View style={styles.videoOverlay} />
+        <View style={styles.playControl}>
+          <Icon name="play" size={28} color="white" />
+          <Text style={styles.videoLabel}>Xem video</Text>
+        </View>
+      </View>
+    </TouchableOpacity>
   );
 
   const onLike = async () => {
     const latestOnLikeProp = onLikePropRef.current;
-    //console.log(`🎯 PostCard ${item?.id}: onLike called, onLikeProp=${!!latestOnLikeProp}, type=${typeof latestOnLikeProp}`);
+    //console.log(` PostCard ${item?.id}: onLike called, onLikeProp=${!!latestOnLikeProp}, type=${typeof latestOnLikeProp}`);
     
     // Always check latest onLikeProp from ref
     if (typeof latestOnLikeProp === 'function') {
-      //console.log(`✅ Using parent handler for post ${item?.id}`);
+      //console.log(`Using parent handler for post ${item?.id}`);
       // Optimistic update local state first for instant UI
       const currentlyLiked = likes.find((like) => like.userId == currentUser?.id);
       
@@ -135,7 +178,7 @@ const PostCard = ({
       return;
     }
     
-    console.log(`⚠️ No parent handler, using local logic for post ${item?.id}`);
+    console.log(` No parent handler, using local logic for post ${item?.id}`);
     if (liked) {
       // remove like
       let updateLikes = likes.filter((like) => like.userId !== currentUser?.id);
@@ -194,6 +237,7 @@ const PostCard = ({
   // }
 
   const handlePostDelete = () => {
+    setShowActionMenu(false);
     Alert.alert("Confirm", "Are you sure you want to do this?", [
       {
         text: "Cancel",
@@ -247,8 +291,43 @@ const PostCard = ({
   };
 
   const openPostDetails = () => {
+    if (showActionMenu) {
+      setShowActionMenu(false);
+      return;
+    }
     if (!showMoreIcon) return;
     router.push({ pathname: "postDetails", params: { postId: item?.id } });
+  };
+
+  const handleToggleMenu = (e) => {
+    e.stopPropagation();
+    setShowActionMenu((prev) => !prev);
+  };
+
+  const handleReportPost = () => {
+    if (!item?.id) return;
+    const preview = extractPlainText(item?.body || "");
+    openReport({
+      contentType: "post",
+      contentId: item.id,
+      targetLabel: "bài viết",
+      metadata: {
+        subtitle: item?.user?.name ? `Đăng bởi ${item.user.name}` : undefined,
+        preview: preview?.slice(0, 160),
+      },
+    });
+    setShowActionMenu(false);
+  };
+
+  // Handle image press to open viewer
+  const handleImagePress = (imageUri) => {
+    setSelectedImage(imageUri);
+    setImageViewerVisible(true);
+  };
+
+  const handleCloseImageViewer = () => {
+    setImageViewerVisible(false);
+    setSelectedImage(null);
   };
 
 
@@ -273,36 +352,26 @@ const PostCard = ({
             rounded={theme.radius.md}
           />
           <View style={{ gap: 2 }}>
-            <Text style={styles.username}>{item?.user?.name}</Text>
-            <Text style={styles.postTime}>{createdAt}</Text>
+            <View style={styles.usernameRow}>
+              <Text style={styles.username}>{item?.user?.name}</Text>
+              {item?.post_type === 'avatar_update' && (
+                <Text style={styles.postTypeText}> da cap nhat anh dai dien.</Text>
+              )}
+              {item?.post_type === 'cover_update' && (
+                <Text style={styles.postTypeText}> da cap nhat anh bia.</Text>
+              )}
+            </View>
+            <View style={styles.postMetaRow}>
+              <Text style={styles.postTime}>{createdAt}</Text>
+              <Icon 
+                name={getVisibilityIcon(item?.visibility)} 
+                size={12} 
+                color={theme.colors.textLight}
+                strokeWidth={2}
+              />
+            </View>
           </View>
         </Pressable>
-        {showDelete && currentUser.id == item?.userId && (
-            <View style={styles.actions}>
-              <TouchableOpacity onPress={(e) => {
-                e.stopPropagation();
-                onEdit(item);
-              }}>
-                <Icon
-                  name="edit"
-                  size={hp(2.5)}
-                  // strokeWidth={3}
-                  color={theme.colors.text}
-                />
-              </TouchableOpacity>
-              <TouchableOpacity onPress={(e) => {
-                e.stopPropagation();
-                handlePostDelete();
-              }}>
-                <Icon
-                  name="delete"
-                  size={hp(2.5)}
-                  // strokeWidth={3}
-                  color={theme.colors.rose}
-                />
-              </TouchableOpacity>
-            </View>
-          )}
       </View>
       )}
 
@@ -320,22 +389,25 @@ const PostCard = ({
 
         {/* post image */}
         {item?.file && item?.file?.includes("postImages") && (
-          <Image
-            source={getSupabaseFileUrl(item?.file)}
-            transition={100}
-            style={styles.postMedia}
-            contentFit="cover"
-          />
+          <TouchableOpacity
+            activeOpacity={0.9}
+            onPress={(e) => {
+              e.stopPropagation();
+              handleImagePress(getSupabaseFileUrl(item?.file));
+            }}
+          >
+            <Image
+              source={getSupabaseFileUrl(item?.file)}
+              transition={100}
+              style={styles.postMedia}
+              contentFit="cover"
+            />
+          </TouchableOpacity>
         )}
 
         {/* post video */}
         {item?.file && item?.file?.includes("postVideos") && (
-          <VideoView
-            style={[styles.postMedia, { height: hp(30) }]}
-            player={player}
-            useNativeControls
-            resizeMode="contain"
-          />
+          videoNode || renderVideoPreview(getVideoPoster(item), hp(30), openPostDetails)
         )}
 
         {/* Shared Post */}
@@ -383,20 +455,28 @@ const PostCard = ({
             {item?.sharedPost?.file && (
               <>
                 {item?.sharedPost?.file?.includes("postImages") && (
-                  <Image
-                    source={getSupabaseFileUrl(item?.sharedPost?.file)}
-                    transition={100}
-                    style={styles.sharedPostMedia}
-                    contentFit="cover"
-                  />
+                  <TouchableOpacity
+                    activeOpacity={0.9}
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      handleImagePress(getSupabaseFileUrl(item?.sharedPost?.file));
+                    }}
+                  >
+                    <Image
+                      source={getSupabaseFileUrl(item?.sharedPost?.file)}
+                      transition={100}
+                      style={styles.sharedPostMedia}
+                      contentFit="cover"
+                    />
+                  </TouchableOpacity>
                 )}
                 {item?.sharedPost?.file?.includes("postVideos") && (
-                  <VideoView
-                    style={[styles.sharedPostMedia, { height: hp(40) }]}
-                    player={sharedPostVideoPlayer}
-                    useNativeControls={false}
-                    resizeMode="contain"
-                  />
+                  sharedVideoNode ||
+                  renderVideoPreview(
+                    getVideoPoster(item?.sharedPost),
+                    hp(40),
+                    () => handleSharedPostClick(item.sharedPost)
+                  )
                 )}
               </>
             )}
@@ -457,11 +537,35 @@ const PostCard = ({
           <Icon name="share" size={24} color={theme.colors.textLight} />
         </TouchableOpacity>
       </View>
+
+      {/* Image Viewer Modal */}
+      <ImageViewer
+        visible={imageViewerVisible}
+        imageUri={selectedImage}
+        onClose={handleCloseImageViewer}
+      />
     </Pressable>
   );
 };
 
-export default PostCard;
+// Optimize rendering with React.memo and custom comparison
+const arePropsEqual = (prevProps, nextProps) => {
+  // Re-render only if these props change
+  return (
+    prevProps.item?.id === nextProps.item?.id &&
+    (prevProps.item?.postLikes?.length || 0) ===
+      (nextProps.item?.postLikes?.length || 0) &&
+    (prevProps.item?.comments?.[0]?.count || 0) ===
+      (nextProps.item?.comments?.[0]?.count || 0) &&
+    prevProps.item?.body === nextProps.item?.body &&
+    prevProps.item?.file === nextProps.item?.file &&
+    prevProps.currentUser?.id === nextProps.currentUser?.id &&
+    prevProps.showDelete === nextProps.showDelete &&
+    prevProps.minimal === nextProps.minimal
+  );
+};
+
+export default React.memo(PostCard, arePropsEqual);
 
 const styles = StyleSheet.create({
   container: {
@@ -489,11 +593,27 @@ const styles = StyleSheet.create({
     fontSize: hp(1.7),
     color: theme.colors.textDark,
     fontWeight: theme.fonts.medium,
+    marginRight: hp(1),
+  },
+  usernameRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+  },
+  postTypeText: {
+    fontSize: hp(1.7),
+    color: theme.colors.textLight,
+    fontWeight: theme.fonts.regular,
   },
   postTime: {
     fontSize: hp(1.4),
     color: theme.colors.textLight,
     fontWeight: theme.fonts.medium,
+  },
+  postMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   content: {
     gap: 10,
@@ -504,6 +624,45 @@ const styles = StyleSheet.create({
     width: "100%",
     borderRadius: theme.radius.xl,
     borderCurve: "continuous",
+  },
+  videoPlaceholder: {
+    width: "100%",
+    borderRadius: theme.radius.xl,
+    borderCurve: "continuous",
+    overflow: "hidden",
+    backgroundColor: "#0f172a",
+    justifyContent: "center",
+    alignItems: "center",
+    position: "relative",
+  },
+  videoThumbnail: {
+    width: "100%",
+    height: "100%",
+  },
+  videoFallback: {
+    backgroundColor: "#0f172a",
+  },
+  videoOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "rgba(0,0,0,0.25)",
+  },
+  playControl: {
+    position: "absolute",
+    top: "50%",
+    left: "50%",
+    transform: [{ translateX: -24 }, { translateY: -24 }],
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+  },
+  videoLabel: {
+    color: "white",
+    fontSize: hp(1.6),
+    fontWeight: theme.fonts.semibold,
   },
   postBody: {
     marginLeft: 5,
@@ -519,10 +678,41 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
   },
-  actions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
+  menuWrapper: {
+    position: "relative",
+    alignItems: "flex-end",
+  },
+  menuDropdown: {
+    position: "absolute",
+    top: hp(3),
+    right: 0,
+    backgroundColor: "white",
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.gray,
+    paddingVertical: 4,
+    minWidth: wp(40),
+    shadowColor: "#000",
+    shadowOpacity: 0.15,
+    shadowRadius: 6,
+    elevation: 6,
+    zIndex: 20,
+  },
+  menuItem: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+  },
+  menuText: {
+    fontSize: hp(1.7),
+    color: theme.colors.textDark,
+  },
+  menuDanger: {
+    borderTopWidth: 1,
+    borderTopColor: "#f0f0f0",
+  },
+  menuDangerText: {
+    color: theme.colors.rose,
+    fontWeight: theme.fonts.semibold,
   },
   count: {
     color: theme.colors.text,

@@ -1,41 +1,109 @@
 import { useRouter } from 'expo-router';
-import React, { useRef, useState } from 'react';
+import { StatusBar } from 'expo-status-bar';
+import { useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { StatusBar } from 'react-native-web';
 import Icon from '../assets/icons';
 import BackButton from '../components/BackButton';
 import Button from '../components/Button';
 import Input from '../components/Input';
 import ScreenWrapper from '../components/ScreenWrapper';
 import { theme } from '../constants/theme';
+import { useAuth } from '../contexts/AuthContext';
 import { hp, wp } from '../helpers/common';
 import { supabase } from '../lib/supabase';
+import { checkUserBanStatus, getUserData } from '../services/userService';
 
 const Login = () => {
   const router = useRouter();
   const emailRef = useRef("");
   const passwordRef = useRef("");
   const [loading, setLoading] = useState(false);
+  const { setAuth, showBanDialog } = useAuth();
 
-  const onsubmit =  async () => {
+  const onsubmit = async () => {
     if(!emailRef.current || !passwordRef.current) {
-      Alert.alert('Login','please fill all fields');
+      Alert.alert('Đăng nhập','Vui lòng điền đầy đủ thông tin');
       return;
     }
+    
     const email = emailRef.current.trim();
     const password = passwordRef.current.trim();
     setLoading(true);
     
-    const {error} = await supabase.auth.signInWithPassword({
-      email,
-      password
-    });
+    try {
+      // 1. Đăng nhập
+      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+        email,
+        password
+      });
 
-    console.log('error', error);
-    if( error) {
-      Alert.alert('Login', error.message);
+      if(authError) {
+        // Kiểm tra nếu email chưa xác thực
+        if (authError.message.includes('Email not confirmed')) {
+          Alert.alert(
+            'Email chưa xác thực',
+            'Vui lòng xác thực email trước khi đăng nhập.',
+            [
+              { text: 'Đóng', style: 'cancel' },
+              { 
+                text: 'Xác thực ngay', 
+                onPress: () => router.push({ pathname: '/verifyEmail', params: { email } })
+              },
+            ]
+          );
+          setLoading(false);
+          return;
+        }
+        Alert.alert('Đăng nhập thất bại', authError.message);
+        setLoading(false);
+        return;
+      }
+
+      // 2. Kiểm tra ban status
+      const banCheck = await checkUserBanStatus(authData.user.id);
+
+      if (!banCheck.success && banCheck.isBanned) {
+        showBanDialog({
+          reason: banCheck.reason || banCheck.msg,
+          expiresAt: banCheck.expiresAt || null,
+          warningCount: typeof banCheck.warningCount === 'number' ? banCheck.warningCount : null,
+          type: 'db_state',
+        });
+
+        await supabase.auth.signOut();
+        setLoading(false);
+        return;
+      }
+
+      // 3. Lấy full user data từ database
+      const userDataResult = await getUserData(authData.user.id);
+
+      if (!userDataResult.success) {
+        Alert.alert('Lỗi', 'Không thể lấy thông tin người dùng');
+        await supabase.auth.signOut();
+        setLoading(false);
+        return;
+      }
+
+      // 4. Set user vào AuthContext
+      setAuth(userDataResult.data);
+
+      console.log('Login success:', userDataResult.data);
+      setLoading(false);
+      
+      // 5. Navigate to home
+      router.replace('/(main)/home');
+
+    } catch (error) {
+      console.error(' Login error:', error);
+      console.error(' Error details:', {
+        message: error.message,
+        stack: error.stack,
+        name: error.name,
+      });
+      Alert.alert('Đăng nhập thất bại', error.message || 'Network request failed');
+      setLoading(false);
     }
-
   }
 
   return (
@@ -46,29 +114,31 @@ const Login = () => {
 
         {/* welcome */}
         <View>
-          <Text style={styles.welcomeText}>Hey,</Text>
-          <Text style={styles.welcomeText}>Welcome Back</Text>
+          <Text style={styles.welcomeText}>Xin chào,</Text>
+          <Text style={styles.welcomeText}>Chào mừng trở lại</Text>
         </View>
 
         {/* form */}
         <View style={styles.form}>
           <Text style={{fontSize:hp(1.5), color: theme.colors.text}}>
-            Please login to continue
+            Vui lòng đăng nhập để tiếp tục
           </Text>
           <Input
             icon={<Icon name="mail" size={26} strokeWidth={1.6}/>}
-            placeholder="Entr your email"
+            placeholder="Nhập email của bạn"
             onChangeText={value => emailRef.current = value}
           />
           <Input
             icon={<Icon name="lock" size={26} strokeWidth={1.6}/>}
-            placeholder="Entr your password"
+            placeholder="Nhập mật khẩu"
             secureTextEntry
             onChangeText={value => passwordRef.current = value}
           />
-          <Text style={styles.forgotPassword}>
-            Forgot Password?
-          </Text>
+          <Pressable onPress={() => router.push('forgotPassword')}>
+            <Text style={styles.forgotPassword}>
+              Quên mật khẩu?
+            </Text>
+          </Pressable>
           {/* button */}
           <Button title={'Đăng nhập'} loading={loading} onPress={onsubmit}/>
         </View>
@@ -76,12 +146,12 @@ const Login = () => {
         {/* footer */}
         <View style={styles.footer}>
           <Text style={styles.footerText}>
-            Don&apos;t have an account?
-            </Text>
+            Chưa có tài khoản?
+          </Text>
           <Pressable onPress={() => router.push('signUp')} >
             <Text style={[styles.footerText,{color:theme.colors.primaryDark, fontWeight: theme.fonts.semibold}]}>
               Đăng ký
-              </Text>
+            </Text>
           </Pressable>
         </View>
       </View>

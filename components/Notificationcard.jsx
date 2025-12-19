@@ -47,6 +47,32 @@ const NotificationCard = ({ item, onPress, onDelete }) => {
   // Get notification icon and color based on type
   const getNotificationStyle = () => {
     const title = item?.title?.toLowerCase() || '';
+    const type = item?.type;
+    const reportStatus = notificationData?.status;
+
+    if (type === 'content_removed' || reportStatus === 'removed') {
+      return {
+        icon: 'delete',
+        color: theme.colors.rose,
+        bgColor: theme.colors.rose + '15',
+      };
+    }
+
+    if (type === 'report_resolved' || reportStatus === 'resolved') {
+      return {
+        icon: 'check',
+        color: '#10b981',
+        bgColor: '#10b98115',
+      };
+    }
+
+    if (type === 'report_rejected' || reportStatus === 'rejected' || notificationData?.reportId) {
+      return {
+        icon: 'flag',
+        color: '#6B7280',
+        bgColor: '#6B728015',
+      };
+    }
     
     if (title.includes('mention')) {
       return {
@@ -146,7 +172,15 @@ const NotificationCard = ({ item, onPress, onDelete }) => {
   );
 };
 
-export default NotificationCard;
+const arePropsEqual = (prevProps, nextProps) => {
+  return (
+    prevProps.item?.id === nextProps.item?.id &&
+    prevProps.item?.read === nextProps.item?.read &&
+    prevProps.item?.created_at === nextProps.item?.created_at
+  );
+};
+
+export default React.memo(NotificationCard, arePropsEqual);
 
 const styles = StyleSheet.create({
   container: {

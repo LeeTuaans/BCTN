@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { theme } from '../constants/theme';
 import { hp, wp } from '../helpers/common';
@@ -127,7 +127,16 @@ const ConversationCard = ({item, currentUserId, presenceMap = {}}) => {
   );
 }
 
-export default ConversationCard;
+const arePropsEqual = (prevProps, nextProps) => {
+  return (
+    prevProps.item?.id === nextProps.item?.id &&
+    prevProps.item?.last_message_content === nextProps.item?.last_message_content &&
+    prevProps.item?.unreadCount === nextProps.item?.unreadCount &&
+    prevProps.item?.last_message_at === nextProps.item?.last_message_at
+  );
+};
+
+export default React.memo(ConversationCard, arePropsEqual);
 
 const styles = StyleSheet.create({
   container: {

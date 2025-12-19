@@ -5,12 +5,14 @@ import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
-  View,
+  TouchableWithoutFeedback,
+  View
 } from "react-native";
 import Icon from "../../assets/icons";
 import Avatar from "../../components/Avatar";
@@ -25,6 +27,28 @@ import { hp, wp } from "../../helpers/common";
 import { supabase } from "../../lib/supabase";
 import { getSupabaseFileUrl } from "../../services/imageService";
 import { createOrUpdatePost } from "../../services/postService";
+
+// Visibility options
+const VISIBILITY_OPTIONS = [
+  { 
+    key: 'public', 
+    label: 'Công khai', 
+    description: 'Bất kỳ ai cũng có thể xem',
+    icon: 'globe' 
+  },
+  { 
+    key: 'friends', 
+    label: 'Bạn bè', 
+    description: 'Chỉ bạn bè mới có thể xem',
+    icon: 'users' 
+  },
+  { 
+    key: 'private', 
+    label: 'Chỉ mình tôi', 
+    description: 'Chỉ bạn mới có thể xem',
+    icon: 'lock' 
+  },
+];
 
 const NewPost = () => {
   const post = useLocalSearchParams();
@@ -44,19 +68,21 @@ const NewPost = () => {
   // const isPostDisabled = !body.trim() && !file;
   const [hasContent, setHasContent] = useState(false);
   const isPostDisabled = !hasContent && !file;
+  
+  // Visibility state
+  const [visibility, setVisibility] = useState('public');
+  const [showVisibilityModal, setShowVisibilityModal] = useState(false);
 
   useEffect(() => {
     if (post && post.id && !initDoneRef.current) {
-      console.log("📝 Loading post for edit:", {
-        id: post.id,
-        hasSharedPostId: !!post.sharedPostId,
-        sharedPostType: typeof post.sharedPost,
-        sharedPostPreview: post.sharedPost ? String(post.sharedPost).substring(0, 50) : 'none'
-      });
-      
       const html = post.body || "";
       bodyRef.current = html;
-      setBody(stripHtml(html)); // nếu dùng SimpleTextEditor controlled, pass plain text
+      setBody(stripHtml(html)); // neu dung SimpleTextEditor controlled, pass plain text
+      
+      // Load visibility from post if editing
+      if (post.visibility) {
+        setVisibility(post.visibility);
+      }
       
       // Load sharedPost data if this post is a shared post
       if (post.sharedPostId && post.sharedPost) {
@@ -64,12 +90,11 @@ const NewPost = () => {
           const sharedPostData = typeof post.sharedPost === 'string' 
             ? JSON.parse(post.sharedPost) 
             : post.sharedPost;
-          console.log("✅ Loaded sharedPost:", sharedPostData?.id, sharedPostData?.user?.name);
           setSharedPost(sharedPostData);
           // Shared posts don't have their own file, only the caption
           setFile(null);
-        } catch (error) {
-          console.log("❌ Error loading shared post:", error);
+        } catch (_error) {
+          // Error loading shared post
         }
       } else {
         // Only load file if it's not a shared post
@@ -175,6 +200,7 @@ const NewPost = () => {
       file,
       body: bodyRef.current || "<div></div>",
       userId: user?.id,
+      visibility: visibility, // Them visibility
     };
 
     if(post && post.id) data.id = post.id;
@@ -187,9 +213,8 @@ const NewPost = () => {
     }
 
 
-    // ✅ 1. OPTIMISTIC UPDATE - Update UI ngay lập tức (chỉ khi edit)
+    // OPTIMISTIC UPDATE - Update UI ngay lập tức (chỉ khi edit)
     if (post && post.id) {
-      console.log("🚀 Optimistic update for post:", post.id);
       setPosts((prevPosts) => {
         return prevPosts.map((p) =>
           p.id === post.id
@@ -203,7 +228,7 @@ const NewPost = () => {
       });
     }
 
-    // ✅ 2. GỬI REQUEST LÊN SERVER
+    // GỬI REQUEST LÊN SERVER
     setLoading(true);
     let res = await createOrUpdatePost(data);
     setLoading(false);
@@ -211,11 +236,11 @@ const NewPost = () => {
     console.log("Create/Update post response:", res);
 
     if (res.success) {
-      // ✅ 3. FETCH LẠI CHỈ POST ĐÓ để có data chính xác (chỉ khi edit)
+      // CHI KHI EDIT: Fetch lại post để update context
+      // Khi CREATE: Realtime sẽ tự động thêm post mới vào context (nhanh hơn)
       if (post && post.id) {
-        console.log("📥 Fetching updated post from server:", post.id);
-        
-        const { data: updatedPost, error } = await supabase
+        const postId = post.id;
+        const { data: fetchedPost, error } = await supabase
           .from("posts")
           .select(
             `
@@ -225,16 +250,16 @@ const NewPost = () => {
             comments (count)
           `
           )
-          .eq("id", post.id)
+          .eq("id", postId)
           .single();
 
-        if (updatedPost && !error) {
+        if (fetchedPost && !error) {
           // Load sharedPost nếu có
-          if (updatedPost.sharedPostId) {
+          if (fetchedPost.sharedPostId) {
             const { data: sharedPostData } = await supabase
               .from("posts")
               .select(`*, user: users(id,name,image)`)
-              .eq("id", updatedPost.sharedPostId)
+              .eq("id", fetchedPost.sharedPostId)
               .single();
 
             if (sharedPostData?.sharedPostId) {
@@ -243,23 +268,21 @@ const NewPost = () => {
                 .select(`*, user: users(id,name,image)`)
                 .eq("id", sharedPostData.sharedPostId)
                 .single();
-              updatedPost.sharedPost = originalPostData || sharedPostData;
+              fetchedPost.sharedPost = originalPostData || sharedPostData;
             } else {
-              updatedPost.sharedPost = sharedPostData || null;
+              fetchedPost.sharedPost = sharedPostData || null;
             }
           }
 
-          // ✅ 4. UPDATE STATE với data chính xác từ server
-          console.log("✅ Updating with server data");
+          // UPDATE existing post in context
           setPosts((prevPosts) => {
             return prevPosts.map((p) =>
-              p.id === updatedPost.id ? updatedPost : p
+              p.id === fetchedPost.id ? fetchedPost : p
             );
           });
-        } else {
-          console.error("❌ Error fetching updated post:", error);
         }
       }
+      // Khi CREATE: Không cần fetch - realtime INSERT event sẽ tự động thêm post
 
       // Clear form
       setFile(null);
@@ -267,11 +290,9 @@ const NewPost = () => {
       setBody("");
       setHasContent(false);
 
-      console.log("✅ Post submitted successfully");
       router.back();
     } else {
-      // ❌ ROLLBACK optimistic update nếu lỗi
-      console.error("❌ Failed to submit post, need rollback");
+      // ROLLBACK optimistic update nếu lỗi
       Alert.alert("Post", res.msg);
       
       // Fetch lại post để revert về state cũ
@@ -300,11 +321,14 @@ const NewPost = () => {
     }
   };
 
+  // Get current visibility option
+  const currentVisibility = VISIBILITY_OPTIONS.find(v => v.key === visibility) || VISIBILITY_OPTIONS[0];
+
   // console.log('file url: ', getFileUri(file));
   return (
     <ScreenWrapper bg="white">
       <View style={styles.container}>
-        <Header title={sharedPost ? "Share Post" : "Create Post"} />
+        <Header title={sharedPost ? "Chia sẻ bài viết" : "Tạo bài viết"} />
         <ScrollView contentContainerStyle={{ gap: 20 }}>
           {/* avatar */}
           <View style={styles.header}>
@@ -316,10 +340,28 @@ const NewPost = () => {
             <View style={{ gap: 2 }}>
               <Text style={styles.username}>
                 {
-                  user && user.name // viết user && user.name để tránh lỗi khi user là null
+                  user && user.name // viet user && user.name de tranh loi khi user la null
                 }
               </Text>
-              <Text style={styles.publicText}>Pulbic</Text>
+              {/* Visibility Selector */}
+              <TouchableOpacity 
+                style={styles.visibilitySelector}
+                onPress={() => setShowVisibilityModal(true)}
+              >
+                <Icon 
+                  name={currentVisibility.icon} 
+                  size={14} 
+                  color={theme.colors.textDark}
+                  strokeWidth={2}
+                />
+                <Text style={styles.visibilityText}>{currentVisibility.label}</Text>
+                <Icon 
+                  name="arrowDown" 
+                  size={14} 
+                  color={theme.colors.textDark}
+                  strokeWidth={2}
+                />
+              </TouchableOpacity>
             </View>
           </View>
 
@@ -341,7 +383,7 @@ const NewPost = () => {
             // {} dùng để nhúng js vào trong giao diện. Nếu "file" có giá trị sẽ reder <View></View> ra
             file && (
               <View style={styles.file}>
-                {getFileType(file) == "video" ? (
+                {getFileType(file) === "video" ? (
                   <VideoView
                     style={{ flex: 1 }}
                     player={player}
@@ -416,7 +458,7 @@ const NewPost = () => {
           )}
 
           <View style={styles.media}>
-            <Text style={styles.addImageText}>Add to your post</Text>
+            <Text style={styles.addImageText}>Thêm ảnh/video</Text>
             <View style={styles.mediaIcons}>
               <TouchableOpacity
                 onPress={() => !sharedPost && onPick(true)}
@@ -443,13 +485,83 @@ const NewPost = () => {
         </ScrollView>
         <Button
           buttonStyle={{ height: hp(6.2) }}
-          title={post && post.id? "Update": "Post"}
+          title={post && post.id? "Cập nhật" : "Đăng"}
           loading={loading}
           hasShadow={false}
           onPress={onSubmit}
           disabled={isPostDisabled}
         />
       </View>
+
+      {/* Visibility Modal */}
+      <Modal
+        visible={showVisibilityModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowVisibilityModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <TouchableWithoutFeedback onPress={() => setShowVisibilityModal(false)}>
+            <View style={StyleSheet.absoluteFillObject} />
+          </TouchableWithoutFeedback>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Ai có thể xem bài viết này?</Text>
+            <Text style={styles.modalSubtitle}>
+             Bài viết của bạn sẽ hiển thị với những người được chọn
+            </Text>
+            
+            {VISIBILITY_OPTIONS.map((option) => (
+              <TouchableOpacity
+                key={option.key}
+                style={[
+                  styles.visibilityOption,
+                  visibility === option.key && styles.visibilityOptionActive
+                ]}
+                onPress={() => {
+                  setVisibility(option.key);
+                  setShowVisibilityModal(false);
+                }}
+              >
+                <View style={[
+                  styles.visibilityIconContainer,
+                  visibility === option.key && styles.visibilityIconContainerActive
+                ]}>
+                  <Icon 
+                    name={option.icon} 
+                    size={24} 
+                    color={visibility === option.key ? 'white' : theme.colors.textDark}
+                    strokeWidth={2}
+                  />
+                </View>
+                <View style={styles.visibilityOptionText}>
+                  <Text style={[
+                    styles.visibilityOptionLabel,
+                    visibility === option.key && styles.visibilityOptionLabelActive
+                  ]}>
+                    {option.label}
+                  </Text>
+                  <Text style={styles.visibilityOptionDesc}>{option.description}</Text>
+                </View>
+                {visibility === option.key && (
+                  <Icon 
+                    name="checkSingle" 
+                    size={24} 
+                    color={theme.colors.primary}
+                    strokeWidth={2.5}
+                  />
+                )}
+              </TouchableOpacity>
+            ))}
+            
+            <TouchableOpacity
+              style={styles.modalCloseButton}
+              onPress={() => setShowVisibilityModal(false)}
+            >
+              <Text style={styles.modalCloseText}>Đóng</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </ScreenWrapper>
   );
 };
@@ -492,11 +604,102 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(0,0,0,0.1)",
   },
-  publicText: {
-    fontSize: hp(1.7),
-    fontWeight: theme.fonts.medium,
-    color: theme.colors.textLight,
+  // Visibility Selector Styles
+  visibilitySelector: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.colors.gray,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: theme.radius.md,
   },
+  visibilityText: {
+    fontSize: hp(1.5),
+    fontWeight: theme.fonts.medium,
+    color: theme.colors.textDark,
+  },
+  // Modal Styles
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: wp(5),
+  },
+  modalContent: {
+    width: '100%',
+    backgroundColor: 'white',
+    borderRadius: theme.radius.xl,
+    padding: wp(5),
+  },
+  modalTitle: {
+    fontSize: hp(2.2),
+    fontWeight: theme.fonts.bold,
+    color: theme.colors.textDark,
+    textAlign: 'center',
+    marginBottom: hp(0.5),
+  },
+  modalSubtitle: {
+    fontSize: hp(1.6),
+    color: theme.colors.textLight,
+    textAlign: 'center',
+    marginBottom: hp(2),
+  },
+  visibilityOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: hp(1.5),
+    borderRadius: theme.radius.lg,
+    marginBottom: hp(1),
+    borderWidth: 1,
+    borderColor: theme.colors.gray,
+  },
+  visibilityOptionActive: {
+    borderColor: theme.colors.primary,
+    backgroundColor: theme.colors.primaryLight || '#E8F5E9',
+  },
+  visibilityIconContainer: {
+    width: hp(5),
+    height: hp(5),
+    borderRadius: hp(2.5),
+    backgroundColor: theme.colors.gray,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: hp(1.5),
+  },
+  visibilityIconContainerActive: {
+    backgroundColor: theme.colors.primary,
+  },
+  visibilityOptionText: {
+    flex: 1,
+  },
+  visibilityOptionLabel: {
+    fontSize: hp(1.8),
+    fontWeight: theme.fonts.semibold,
+    color: theme.colors.textDark,
+  },
+  visibilityOptionLabelActive: {
+    color: theme.colors.primary,
+  },
+  visibilityOptionDesc: {
+    fontSize: hp(1.4),
+    color: theme.colors.textLight,
+    marginTop: 2,
+  },
+  modalCloseButton: {
+    marginTop: hp(1),
+    paddingVertical: hp(1.5),
+    backgroundColor: theme.colors.gray,
+    borderRadius: theme.radius.lg,
+    alignItems: 'center',
+  },
+  modalCloseText: {
+    fontSize: hp(1.8),
+    fontWeight: theme.fonts.semibold,
+    color: theme.colors.textDark,
+  },
+  // Original styles continue below
   textEditor: {
     //marginTop: 10,
   },

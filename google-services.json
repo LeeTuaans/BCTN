@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "835919223700",
+    "project_id": "minisocialproject-27857",
+    "storage_bucket": "minisocialproject-27857.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:835919223700:android:c6298463dea738285ccd81",
+        "android_client_info": {
+          "package_name": "com.leetuan.bctn"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDlJ1IsbkcCwLEuoXswYJhpGqmEd-oQ7u0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

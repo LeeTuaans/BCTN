@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Alert, FlatList, StyleSheet, Text, TextInput, View } from "react-native";
 import Icon from "../../assets/icons";
 import FriendCard from "../../components/FriendCard";
@@ -35,8 +35,6 @@ const FriendsList = () => {
 
     const res = await getFriendsList(user.id);
     if(res.success){
-      console.log('✅ Friends data:', res.data); // ← THÊM
-      console.log('✅ First friend:', res.data[0]); // ← THÊM
       setFriends(res.data);
       setFilteredFriends(res.data);
     } else{

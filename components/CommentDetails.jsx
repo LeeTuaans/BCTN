@@ -14,8 +14,45 @@ const CommentDetails = ({
   onEdit,
   onDelete,
   onReply,
+  onReport,
+  canEdit = false,
+  canDelete = false,
+  canReply = true,
 }) => {
   if (!item) return null;
+
+  const commentText = item?.text ?? item?.body ?? '';
+
+  const actions = [
+    canReply && {
+      key: 'reply',
+      label: 'Trả lời',
+      icon: 'send',
+      onPress: onReply,
+      color: theme.colors.text,
+    },
+    canEdit && {
+      key: 'edit',
+      label: 'Chỉnh sửa',
+      icon: 'edit',
+      onPress: onEdit,
+      color: theme.colors.text,
+    },
+    canDelete && {
+      key: 'delete',
+      label: 'Xóa',
+      icon: 'delete',
+      onPress: onDelete,
+      color: theme.colors.rose,
+    },
+    onReport && {
+      key: 'report',
+      label: 'Báo cáo',
+      icon: 'flag',
+      onPress: onReport,
+      color: theme.colors.text,
+    },
+  ].filter(Boolean)
 
   return (
     <Modal
@@ -45,7 +82,7 @@ const CommentDetails = ({
                     <Text style={styles.timeText}>{createdAt}</Text>
                   </View>
                 </View>
-                <Text style={styles.commentText}>{item?.text}</Text>
+                <Text style={styles.commentText}>{commentText}</Text>
               </Animated.View>
 
               {/* Action Menu */}
@@ -60,38 +97,26 @@ const CommentDetails = ({
                   },
                 ]}
               >
-                <TouchableOpacity
-                  onPress={onReply}
-                  style={styles.menuItem}
-                  activeOpacity={0.7}
-                >
-                  <Icon name="send" size={22} color={theme.colors.text} />
-                  <Text style={styles.menuText}>Trả lời</Text>
-                </TouchableOpacity>
-
-                <View style={styles.divider} />
-
-                <TouchableOpacity
-                  onPress={onEdit}
-                  style={styles.menuItem}
-                  activeOpacity={0.7}
-                >
-                  <Icon name="edit" size={22} color={theme.colors.text} />
-                  <Text style={styles.menuText}>Chỉnh sửa</Text>
-                </TouchableOpacity>
-
-                <View style={styles.divider} />
-
-                <TouchableOpacity
-                  onPress={onDelete}
-                  style={styles.menuItem}
-                  activeOpacity={0.7}
-                >
-                  <Icon name="delete" size={22} color={theme.colors.rose} />
-                  <Text style={[styles.menuText, { color: theme.colors.rose }]}>
-                    Xóa
-                  </Text>
-                </TouchableOpacity>
+                {actions.map((action, index) => (
+                  <React.Fragment key={action.key}>
+                    <TouchableOpacity
+                      onPress={action.onPress}
+                      style={styles.menuItem}
+                      activeOpacity={0.7}
+                    >
+                      <Icon name={action.icon} size={22} color={action.color} />
+                      <Text
+                        style={[
+                          styles.menuText,
+                          action.color === theme.colors.rose && styles.dangerText,
+                        ]}
+                      >
+                        {action.label}
+                      </Text>
+                    </TouchableOpacity>
+                    {index < actions.length - 1 && <View style={styles.divider} />}
+                  </React.Fragment>
+                ))}
               </Animated.View>
             </View>
           </TouchableWithoutFeedback>
@@ -169,6 +194,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: "#111",
     fontWeight: "500",
+  },
+  dangerText: {
+    color: theme.colors.rose,
   },
   divider: {
     height: 1,
